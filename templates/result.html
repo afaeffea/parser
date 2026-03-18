@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Результат обработки</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <p class="eyebrow">Обработка завершена</p>
+        <h1>Результаты готовы</h1>
+        <p class="lead">
+          Файл: <strong>{{ metadata.get('uploaded_filename', '') }}</strong>.
+          Найдено работ: <strong>{{ metadata.get('works', 0) }}</strong>.
+          Строк в <code>exman</code>: <strong>{{ metadata.get('exman_rows', 0) }}</strong>.
+          Строк в <code>op</code>: <strong>{{ metadata.get('op_rows', 0) }}</strong>.
+        </p>
+      </section>
+
+      <section class="panel">
+        {% if metadata.get('status') and metadata.get('status') != 'completed' %}
+        <div class="analysis-summary">
+          <h2>Статус обработки</h2>
+          <p>
+            Текущий этап: <strong>{{ metadata.get('stage_label', 'Обработка выполняется') }}</strong>.
+            Прогресс: <strong>{{ metadata.get('progress', 0) }}%</strong>.
+          </p>
+          {% if metadata.get('error_message') %}
+          <p class="error">{{ metadata.get('error_message') }}</p>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if metadata.get('parse_error') %}
+        <p class="warning">
+          Локальный парсер сработал с ошибкой: {{ metadata.get('parse_error') }}
+        </p>
+        {% endif %}
+
+        {% if metadata.get('llm_analysis_enabled') %}
+        <div class="analysis-summary">
+          <h2>LLM-анализ новой версии</h2>
+          {% if metadata.get('analysis_error') %}
+          <p class="error">{{ metadata.get('analysis_error') }}</p>
+          {% else %}
+          <p>
+            Совместимость: <strong>{{ metadata.get('analysis_compatibility', 'unknown') }}</strong>.
+            Найдено задач на переписывание: <strong>{{ metadata.get('analysis_task_count', 0) }}</strong>.
+          </p>
+          <p>{{ metadata.get('analysis_summary', '') }}</p>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        <div class="downloads">
+          {% for filename in files %}
+          <a class="download-card" href="{{ url_for('download', job_id=job_id, filename=filename) }}">
+            <span class="file-name">{{ filename }}</span>
+            <span class="file-action">Скачать</span>
+          </a>
+          {% endfor %}
+        </div>
+
+        <p class="back-link"><a href="{{ url_for('index') }}">Загрузить другой PDF</a></p>
+      </section>
+    </main>
+  </body>
+</html>

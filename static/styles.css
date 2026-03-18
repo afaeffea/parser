@@ -1,0 +1,354 @@
+:root {
+  --bg: #f5efe3;
+  --panel: rgba(255, 252, 247, 0.9);
+  --ink: #1d2a24;
+  --muted: #5d665f;
+  --accent: #b55233;
+  --accent-dark: #7f2f18;
+  --line: rgba(29, 42, 36, 0.14);
+  --shadow: 0 24px 60px rgba(66, 39, 18, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: "Segoe UI Variable Text", "Trebuchet MS", "Bahnschrift", sans-serif;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at top left, rgba(181, 82, 51, 0.18), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(82, 111, 88, 0.18), transparent 28%),
+    linear-gradient(135deg, #f3ead8, #f9f5ee 55%, #efe2d0);
+}
+
+.shell {
+  width: min(980px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 48px 0 56px;
+}
+
+.hero {
+  padding: 12px 4px 20px;
+}
+
+.eyebrow {
+  margin: 0 0 10px;
+  font-size: 0.82rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent-dark);
+}
+
+h1 {
+  margin: 0;
+  max-width: 12ch;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(2.6rem, 6vw, 4.6rem);
+  line-height: 0.94;
+}
+
+.lead {
+  max-width: 760px;
+  margin: 18px 0 0;
+  font-size: 1.02rem;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.panel {
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow);
+}
+
+.upload-form {
+  display: grid;
+  gap: 18px;
+  align-items: end;
+}
+
+.upload-form.is-busy {
+  opacity: 0.72;
+}
+
+.checkbox-field {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 16px 18px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.checkbox-field input {
+  margin-top: 3px;
+}
+
+.checkbox-field span {
+  display: grid;
+  gap: 4px;
+}
+
+.checkbox-field small {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.file-field {
+  display: grid;
+  gap: 10px;
+  padding: 20px;
+  border-radius: 20px;
+  border: 1px dashed rgba(29, 42, 36, 0.28);
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.file-field span,
+h2,
+.download-card .file-action {
+  font-weight: 700;
+}
+
+input[type="file"] {
+  width: 100%;
+}
+
+button,
+.download-card {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+button {
+  width: fit-content;
+  padding: 14px 22px;
+  color: white;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+  box-shadow: 0 10px 28px rgba(181, 82, 51, 0.28);
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+  box-shadow: none;
+}
+
+.hint-grid,
+.downloads {
+  display: grid;
+  gap: 16px;
+  margin-top: 26px;
+}
+
+.hint-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.hint-grid article,
+.download-card {
+  padding: 18px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.hint-grid p,
+.download-card {
+  color: var(--muted);
+}
+
+.download-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.download-card .file-name {
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.error {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  color: #7c1f17;
+  background: rgba(212, 86, 64, 0.14);
+}
+
+.is-hidden {
+  display: none;
+}
+
+.progress-panel {
+  margin-top: 20px;
+  padding: 20px;
+  border-radius: 24px;
+  border: 1px solid rgba(181, 82, 51, 0.18);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 244, 235, 0.88)),
+    radial-gradient(circle at top right, rgba(181, 82, 51, 0.12), transparent 36%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.progress-head h2 {
+  margin: 0;
+}
+
+.progress-status {
+  margin: 10px 0 12px;
+  color: var(--muted);
+  font-size: 1rem;
+}
+
+.progress-track {
+  position: relative;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(29, 42, 36, 0.1);
+}
+
+.progress-fill {
+  position: relative;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent-dark), var(--accent), #d68d54);
+  transition: width 0.28s ease;
+}
+
+.progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.5), transparent);
+  animation: progress-sheen 1.6s linear infinite;
+}
+
+.progress-value {
+  margin: 0;
+  min-width: 3.4rem;
+  text-align: right;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--accent-dark);
+}
+
+.progress-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.progress-step {
+  padding: 10px 12px;
+  border-radius: 999px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.75);
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease,
+    transform 0.2s ease;
+}
+
+.progress-step.is-active {
+  color: var(--accent-dark);
+  border-color: rgba(181, 82, 51, 0.35);
+  background: rgba(214, 141, 84, 0.18);
+  transform: translateY(-1px);
+}
+
+.progress-note {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.93rem;
+  line-height: 1.55;
+}
+
+.warning,
+.analysis-summary {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.analysis-summary h2 {
+  margin-top: 0;
+}
+
+.back-link {
+  margin: 22px 0 0;
+}
+
+.back-link a {
+  color: var(--accent-dark);
+}
+
+code {
+  padding: 0.12rem 0.38rem;
+  border-radius: 6px;
+  background: rgba(29, 42, 36, 0.08);
+}
+
+@keyframes progress-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(160%);
+  }
+}
+
+@media (max-width: 760px) {
+  .shell {
+    width: min(100% - 20px, 980px);
+    padding-top: 24px;
+  }
+
+  .panel {
+    padding: 18px;
+    border-radius: 22px;
+  }
+
+  .hint-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .progress-head {
+    flex-direction: column;
+  }
+
+  .progress-value {
+    text-align: left;
+  }
+
+  .progress-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

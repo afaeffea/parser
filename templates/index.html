@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RRJ-95 FIM Parser</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <p class="eyebrow">RRJ-95 / FIM parser</p>
+        <h1>Парсер PDF и анализ новых версий</h1>
+        <p class="lead">
+          Приложение разбирает PDF семейства RRJ-95 в CSV и отдельно запускает
+          LLM-анализатор новой версии документа. Анализатор смотрит первые 30 страниц,
+          сравнивает их с текущей логикой парсера и возвращает отчет, что нужно переписать.
+        </p>
+      </section>
+
+      <section class="panel">
+        <form action="{{ url_for('parse_pdf') }}" method="post" enctype="multipart/form-data" class="upload-form">
+          <label class="file-field">
+            <span>PDF документ</span>
+            <input type="file" name="pdf_file" accept="application/pdf" required />
+          </label>
+
+          <label class="checkbox-field">
+            <input type="checkbox" name="enable_llm_analysis" />
+            <span>
+              Включить LLM-анализ новой версии
+              <small>GPT-5.4 + reasoning, первые 30 страниц PDF, температура 0.1, отчет по переписыванию парсера</small>
+            </span>
+          </label>
+
+          <button type="submit">Загрузить и обработать</button>
+        </form>
+
+        <div class="progress-panel is-hidden" data-progress-panel hidden aria-live="polite">
+          <div class="progress-head">
+            <div>
+              <p class="eyebrow">Обработка документа</p>
+              <h2>Подождите, приложение собирает результат</h2>
+            </div>
+            <p class="progress-value" data-progress-value>0%</p>
+          </div>
+
+          <p class="progress-status" data-progress-status>Создаем задачу</p>
+
+          <div
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            data-progress-track
+          >
+            <div class="progress-fill" data-progress-fill></div>
+          </div>
+
+          <div class="progress-steps">
+            <span class="progress-step" data-progress-step>PDF</span>
+            <span class="progress-step" data-progress-step>Парсер</span>
+            <span class="progress-step" data-progress-step>CSV</span>
+            <span class="progress-step" data-progress-step>LLM</span>
+            <span class="progress-step" data-progress-step>Архив</span>
+          </div>
+
+          <p class="progress-note">
+            Прогресс теперь приходит с сервера по реальным стадиям задачи. Для LLM-режима вы увидите отдельные шаги
+            вырезки страниц, загрузки PDF в OpenAI и ожидания завершения reasoning-анализа.
+          </p>
+        </div>
+
+        <p class="error{% if not error %} is-hidden{% endif %}" data-form-error {% if not error %}hidden{% endif %}>
+          {{ error or "" }}
+        </p>
+
+        <div class="hint-grid">
+          <article>
+            <h2>2010 parser</h2>
+            <p>Текущий код по-прежнему разбирает знакомые версии и формирует <code>exman</code> и <code>op</code>.</p>
+          </article>
+          <article>
+            <h2>LLM analysis</h2>
+            <p>Для новых PDF строится отчет: что совместимо, что ломается и какие функции нужно менять.</p>
+          </article>
+          <article>
+            <h2>Что нужно</h2>
+            <p>Для LLM-режима задайте <code>OPENAI_API_KEY</code> и установите зависимости из <code>requirements.txt</code>.</p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        const form = document.querySelector(".upload-form");
+        const submitButton = form?.querySelector('button[type="submit"]');
+        const errorNode = document.querySelector("[data-form-error]");
+        const progressPanel = document.querySelector("[data-progress-panel]");
+        const progressTrack = document.querySelector("[data-progress-track]");
+        const progressFill = document.querySelector("[data-progress-fill]");
+        const progressValue = document.querySelector("[data-progress-value]");
+        const progressStatus = document.querySelector("[data-progress-status]");
+        const progressSteps = Array.from(document.querySelectorAll("[data-progress-step]"));
+
+        if (!form || !submitButton || !window.fetch) {
+          return;
+        }
+
+        let pollTimer = null;
+
+        function setError(message) {
+          if (!errorNode) {
+            return;
+          }
+          errorNode.textContent = message;
+          errorNode.hidden = false;
+          errorNode.classList.remove("is-hidden");
+        }
+
+        function clearError() {
+          if (!errorNode) {
+            return;
+          }
+          errorNode.textContent = "";
+          errorNode.hidden = true;
+          errorNode.classList.add("is-hidden");
+        }
+
+        function resetBusyState() {
+          form.classList.remove("is-busy");
+          submitButton.disabled = false;
+        }
+
+        function openProgressPanel() {
+          progressPanel.hidden = false;
+          progressPanel.classList.remove("is-hidden");
+          form.classList.add("is-busy");
+          submitButton.disabled = true;
+          paintProgress(2, "Создаем задачу", 0);
+        }
+
+        function paintProgress(progress, status, activeStep) {
+          const normalized = Math.max(0, Math.min(100, Number(progress) || 0));
+          progressFill.style.width = `${normalized}%`;
+          progressTrack.setAttribute("aria-valuenow", String(Math.round(normalized)));
+          progressValue.textContent = `${Math.round(normalized)}%`;
+          progressStatus.textContent = status || "Обрабатываем документ";
+          progressSteps.forEach((stepNode, index) => {
+            stepNode.classList.toggle("is-active", index <= (Number(activeStep) || 0));
+          });
+        }
+
+        function stopPolling() {
+          if (!pollTimer) {
+            return;
+          }
+          window.clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+
+        async function readErrorMessage(response) {
+          const contentType = response.headers.get("content-type") || "";
+          if (contentType.includes("application/json")) {
+            const payload = await response.json();
+            return payload.error || "Обработка завершилась с ошибкой.";
+          }
+
+          const html = await response.text();
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(html, "text/html");
+          return doc.querySelector(".error")?.textContent?.trim() || "Обработка завершилась с ошибкой.";
+        }
+
+        async function pollJob(statusUrl, fallbackResultUrl) {
+          try {
+            const response = await fetch(statusUrl, {
+              headers: {
+                "Accept": "application/json",
+                "X-Requested-With": "fetch",
+              },
+            });
+
+            if (!response.ok) {
+              throw new Error("Не удалось получить статус обработки.");
+            }
+
+            const payload = await response.json();
+            paintProgress(payload.progress, payload.stage_label, payload.progress_step);
+
+            if (payload.status === "completed") {
+              stopPolling();
+              paintProgress(100, payload.stage_label || "Результаты готовы", payload.progress_step ?? 4);
+              window.setTimeout(() => {
+                window.location.assign(payload.result_url || fallbackResultUrl);
+              }, 220);
+              return;
+            }
+
+            if (payload.status === "failed") {
+              stopPolling();
+              resetBusyState();
+              setError(payload.error_message || payload.parse_error || payload.analysis_error || "Обработка завершилась с ошибкой.");
+              return;
+            }
+
+            pollTimer = window.setTimeout(() => {
+              pollJob(statusUrl, fallbackResultUrl);
+            }, 900);
+          } catch (error) {
+            stopPolling();
+            resetBusyState();
+            setError(error instanceof Error ? error.message : "Не удалось получить статус обработки.");
+          }
+        }
+
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          clearError();
+          stopPolling();
+          openProgressPanel();
+
+          try {
+            const response = await fetch(form.action, {
+              method: "POST",
+              body: new FormData(form),
+              headers: {
+                "Accept": "application/json",
+                "X-Requested-With": "fetch",
+              },
+            });
+
+            if (!response.ok) {
+              throw new Error(await readErrorMessage(response));
+            }
+
+            const payload = await response.json();
+            paintProgress(6, "PDF сохранен на сервере", 0);
+            pollJob(payload.status_url, payload.redirect_url);
+          } catch (error) {
+            stopPolling();
+            resetBusyState();
+            progressPanel.hidden = true;
+            progressPanel.classList.add("is-hidden");
+            setError(error instanceof Error ? error.message : "Не удалось обработать документ.");
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,540 @@
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import textwrap
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from . import parser as parser_module
+from .models import WorkItem
+
+
+DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.4")
+DEFAULT_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "high")
+DEFAULT_TEMPERATURE_RAW = os.getenv("OPENAI_ANALYSIS_TEMPERATURE", "0.1")
+DEFAULT_PAGE_LIMIT = int(os.getenv("OPENAI_ANALYSIS_PAGE_LIMIT", "30"))
+DEFAULT_TIMEOUT_SEC = int(os.getenv("OPENAI_ANALYSIS_TIMEOUT_SEC", "600"))
+DEFAULT_POLL_INTERVAL_SEC = int(os.getenv("OPENAI_ANALYSIS_POLL_INTERVAL_SEC", "5"))
+
+ANALYSIS_REPORT_JSON = "parser_adaptation_report.json"
+ANALYSIS_REPORT_MD = "parser_adaptation_report.md"
+ANALYSIS_EXCERPT_PDF = "analysis_first_30_pages.pdf"
+
+ANALYSIS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "detected_document": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "family": {"type": "string"},
+                "document_code_or_title": {"type": "string"},
+                "revision_or_version": {"type": "string"},
+                "document_year": {"type": "string"},
+                "evidence_pages": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": [
+                "family",
+                "document_code_or_title",
+                "revision_or_version",
+                "document_year",
+                "evidence_pages",
+            ],
+        },
+        "compatibility_assessment": {
+            "type": "string",
+            "enum": ["compatible", "partial", "needs_rewrite", "unknown"],
+        },
+        "summary": {"type": "string"},
+        "parser_match": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "can_reuse_current_work_header_logic": {"type": "boolean"},
+                "can_reuse_current_section_detection": {"type": "boolean"},
+                "can_reuse_current_cas_extraction": {"type": "boolean"},
+                "can_reuse_current_cause_extraction": {"type": "boolean"},
+                "can_reuse_current_step_tree_logic": {"type": "boolean"},
+                "main_breakpoints": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": [
+                "can_reuse_current_work_header_logic",
+                "can_reuse_current_section_detection",
+                "can_reuse_current_cas_extraction",
+                "can_reuse_current_cause_extraction",
+                "can_reuse_current_step_tree_logic",
+                "main_breakpoints",
+            ],
+        },
+        "rewrite_tasks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "parser_area": {"type": "string"},
+                    "current_logic": {"type": "string"},
+                    "new_document_pattern": {"type": "string"},
+                    "why_it_breaks": {"type": "string"},
+                    "what_to_change": {"type": "string"},
+                    "suggested_code_targets": {"type": "array", "items": {"type": "string"}},
+                    "suggested_regex_or_algorithm": {"type": "string"},
+                    "evidence_pages": {"type": "array", "items": {"type": "integer"}},
+                    "confidence": {"type": "number"},
+                },
+                "required": [
+                    "priority",
+                    "parser_area",
+                    "current_logic",
+                    "new_document_pattern",
+                    "why_it_breaks",
+                    "what_to_change",
+                    "suggested_code_targets",
+                    "suggested_regex_or_algorithm",
+                    "evidence_pages",
+                    "confidence",
+                ],
+            },
+        },
+        "extraction_blueprint": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "work_header_patterns": {"type": "array", "items": {"type": "string"}},
+                "section_heading_map": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "pdf_heading": {"type": "string"},
+                            "target_field": {"type": "string"},
+                            "notes": {"type": "string"},
+                        },
+                        "required": ["pdf_heading", "target_field", "notes"],
+                    },
+                },
+                "cas_patterns": {"type": "array", "items": {"type": "string"}},
+                "cause_patterns": {"type": "array", "items": {"type": "string"}},
+                "step_markers": {"type": "array", "items": {"type": "string"}},
+                "table_handling_notes": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": [
+                "work_header_patterns",
+                "section_heading_map",
+                "cas_patterns",
+                "cause_patterns",
+                "step_markers",
+                "table_handling_notes",
+            ],
+        },
+        "migration_plan": {"type": "array", "items": {"type": "string"}},
+        "risks": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "detected_document",
+        "compatibility_assessment",
+        "summary",
+        "parser_match",
+        "rewrite_tasks",
+        "extraction_blueprint",
+        "migration_plan",
+        "risks",
+    ],
+}
+
+
+class ParserAdaptationAnalyzer:
+    def __init__(
+        self,
+        model: str = DEFAULT_ANALYSIS_MODEL,
+        reasoning_effort: str = DEFAULT_REASONING_EFFORT,
+        temperature: float | str | None = DEFAULT_TEMPERATURE_RAW,
+        page_limit: int = DEFAULT_PAGE_LIMIT,
+        timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+        poll_interval_sec: int = DEFAULT_POLL_INTERVAL_SEC,
+        background: bool = True,
+    ) -> None:
+        self.model = model
+        self.reasoning_effort = reasoning_effort
+        self.temperature = resolve_temperature(temperature)
+        self.page_limit = page_limit
+        self.timeout_sec = timeout_sec
+        self.poll_interval_sec = poll_interval_sec
+        self.background = background
+
+    def analyze_pdf(
+        self,
+        pdf_path: Path,
+        job_dir: Path,
+        local_parse_summary: dict[str, Any],
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        if progress_callback:
+            progress_callback("llm_extracting_excerpt")
+        excerpt_path, page_count = extract_first_pages(
+            pdf_path,
+            job_dir / ANALYSIS_EXCERPT_PDF,
+            self.page_limit,
+        )
+
+        client = self._build_client()
+        if progress_callback:
+            progress_callback("llm_uploading_excerpt")
+        file_id = self._upload_pdf_excerpt(client, excerpt_path)
+
+        if progress_callback:
+            progress_callback("llm_requesting_analysis")
+        response, used_temperature = self._create_analysis_response(
+            client=client,
+            prompt_text=build_analysis_prompt(local_parse_summary, page_count),
+            file_id=file_id,
+        )
+
+        if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
+            if progress_callback:
+                progress_callback("llm_waiting_for_result")
+            response = self._wait_for_response(client, response.id, progress_callback=progress_callback)
+
+        payload = json.loads(extract_response_text(response))
+        payload["analysis_meta"] = {
+            "model": self.model,
+            "reasoning_effort": self.reasoning_effort,
+            "temperature_requested": self.temperature,
+            "temperature_applied": used_temperature,
+            "page_limit": page_count,
+            "source_pdf": pdf_path.name,
+            "excerpt_pdf": excerpt_path.name,
+        }
+        return payload
+
+    def _build_client(self) -> Any:
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("Не найден OPENAI_API_KEY. Укажите ключ API для LLM-анализа.")
+
+        try:
+            from openai import OpenAI
+        except ImportError as exc:
+            raise RuntimeError("Не установлена библиотека openai. Выполните установку зависимостей.") from exc
+
+        return OpenAI(api_key=api_key)
+
+    def _upload_pdf_excerpt(self, client: Any, excerpt_path: Path) -> str:
+        with excerpt_path.open("rb") as handle:
+            uploaded = client.files.create(file=handle, purpose="user_data")
+        return uploaded.id
+
+    def _create_analysis_response(self, client: Any, prompt_text: str, file_id: str) -> tuple[Any, float | None]:
+        request_payload = {
+            "model": self.model,
+            "reasoning": {"effort": self.reasoning_effort},
+            "background": self.background,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": prompt_text},
+                        {"type": "input_file", "file_id": file_id},
+                    ],
+                }
+            ],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "parser_adaptation_report",
+                    "schema": ANALYSIS_SCHEMA,
+                    "strict": True,
+                }
+            },
+        }
+
+        used_temperature = self.temperature
+        if used_temperature is not None:
+            request_payload["temperature"] = used_temperature
+
+        try:
+            return client.responses.create(**request_payload), used_temperature
+        except Exception as exc:
+            if used_temperature is None or not should_retry_without_temperature(exc):
+                raise
+
+        request_payload.pop("temperature", None)
+        return client.responses.create(**request_payload), None
+
+    def _wait_for_response(
+        self,
+        client: Any,
+        response_id: str,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> Any:
+        deadline = time.time() + self.timeout_sec
+        while time.time() < deadline:
+            response = client.responses.retrieve(response_id)
+            status = getattr(response, "status", None)
+            if status in (None, "completed"):
+                return response
+            if status in {"failed", "cancelled", "incomplete"}:
+                raise RuntimeError(f"LLM-анализ завершился со статусом: {status}")
+            if progress_callback:
+                progress_callback("llm_waiting_for_result")
+            time.sleep(self.poll_interval_sec)
+        raise TimeoutError(f"LLM-анализ не завершился за {self.timeout_sec} секунд.")
+
+
+def extract_first_pages(pdf_path: Path, target_path: Path, page_limit: int) -> tuple[Path, int]:
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError as exc:
+        raise RuntimeError("Не установлена библиотека pypdf. Выполните установку зависимостей.") from exc
+
+    reader = PdfReader(str(pdf_path))
+    writer = PdfWriter()
+    pages_to_copy = min(page_limit, len(reader.pages))
+    for page_index in range(pages_to_copy):
+        writer.add_page(reader.pages[page_index])
+
+    with target_path.open("wb") as handle:
+        writer.write(handle)
+
+    return target_path, pages_to_copy
+
+
+def extract_response_text(response: Any) -> str:
+    output_text = getattr(response, "output_text", None)
+    if output_text is None and isinstance(response, dict):
+        output_text = response.get("output_text")
+    if output_text:
+        return output_text
+
+    output_items = getattr(response, "output", None) or []
+    if not output_items and isinstance(response, dict):
+        output_items = response.get("output", [])
+    text_fragments: list[str] = []
+    for item in output_items:
+        content_items = getattr(item, "content", None) or []
+        if not content_items and isinstance(item, dict):
+            content_items = item.get("content", [])
+        for content in content_items:
+            text_value = getattr(content, "text", None)
+            if text_value is None and isinstance(content, dict):
+                text_value = content.get("text")
+            if isinstance(text_value, str):
+                text_fragments.append(text_value)
+            elif isinstance(text_value, dict) and isinstance(text_value.get("value"), str):
+                text_fragments.append(text_value["value"])
+
+    if text_fragments:
+        return "\n".join(text_fragments)
+
+    raise RuntimeError("OpenAI не вернул текстовый JSON-ответ для анализа.")
+
+
+def resolve_temperature(value: float | str | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    stripped = str(value).strip()
+    if not stripped:
+        return None
+    return float(stripped)
+
+
+def should_retry_without_temperature(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return "temperature" in message and any(
+        token in message
+        for token in (
+            "unsupported",
+            "not supported",
+            "unknown parameter",
+            "invalid parameter",
+            "reasoning",
+        )
+    )
+
+
+def build_analysis_prompt(local_parse_summary: dict[str, Any], page_count: int) -> str:
+    parser_snapshot = build_current_parser_logic_snapshot()
+    return textwrap.dedent(
+        f"""
+        Ты анализируешь новый PDF-документ семейства RRJ-95 и сравниваешь его структуру
+        с текущей логикой Python-парсера. К PDF приложен только вырезанный фрагмент из первых
+        {page_count} страниц. Используй и визуальную структуру страниц, и извлеченный текст PDF.
+
+        Цель:
+        1. Определи, совместим ли текущий парсер с новым документом.
+        2. Если нет, перечисли, какие части логики нужно переписать, чтобы вытаскивать правила.
+        3. Дай практичные задачи по переписыванию кода, ориентируясь на текущие файлы парсера.
+        4. Не придумывай страницы за пределами приложенного PDF-фрагмента. Для всех выводов
+           указывай evidence_pages.
+
+        Текущая логика парсера:
+        {json.dumps(parser_snapshot, ensure_ascii=False, indent=2)}
+
+        Результат локального запуска текущего парсера на загруженном документе:
+        {json.dumps(local_parse_summary, ensure_ascii=False, indent=2)}
+
+        В ответе:
+        - сравни новый документ именно с текущей логикой парсера, а не с абстрактным идеальным парсером;
+        - фокусируйся на work headers, секциях, CAS, причинах, ветвлениях, шагах и таблицах;
+        - если какая-то часть уже совместима, так и напиши;
+        - suggested_code_targets указывай как Python-файлы или функции, например
+          fim_parser/parser.py:parse_cas_messages.
+
+        Верни только JSON по схеме.
+        """
+    ).strip()
+
+
+def build_current_parser_logic_snapshot() -> dict[str, Any]:
+    source = inspect.getsource(parser_module)
+    return {
+        "parser_module": "fim_parser/parser.py",
+        "work_header_regex": parser_module.WORK_HEADER_RE.pattern,
+        "section_header_regex": parser_module.SECTION_HEADER_RE.pattern,
+        "known_sections": list(parser_module.SECTION_KEYS.keys()),
+        "top_markers": [
+            parser_module.TOP_MARKER_RE.pattern,
+            parser_module.NUM_MARKER_RE.pattern,
+            parser_module.LETTER_MARKER_RE.pattern,
+            parser_module.OCR_NUM_MARKER_RE.pattern,
+            parser_module.OCR_LETTER_MARKER_RE.pattern,
+            parser_module.ACTION_BULLET_RE.pattern,
+            parser_module.VALUE_BRANCH_RE.pattern,
+        ],
+        "algorithm_outline": [
+            "Extract page text with pdfplumber.",
+            "Drop headers and footers with regexes.",
+            "Split document into work blocks by WORK_HEADER_RE.",
+            "Map section headings by SECTION_KEYS.",
+            "Extract CAS messages from symptom section.",
+            "Extract causes and steps with marker-based heuristics.",
+            "Build transitions for op/exman CSV export.",
+        ],
+        "source_excerpt": source[:18000],
+    }
+
+
+def build_local_parse_summary(
+    pdf_name: str,
+    work_items: list[WorkItem],
+    parse_error: str | None,
+) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "pdf_name": pdf_name,
+        "parse_success": not parse_error and bool(work_items),
+        "parse_error": parse_error or "",
+        "work_count": len(work_items),
+        "document_codes": [item.document_code for item in work_items[:12]],
+        "system_names": [item.system_name for item in work_items[:8]],
+        "sample_cas_messages": [cas for item in work_items[:6] for cas in item.cas_messages[:2]][:12],
+    }
+    if work_items:
+        summary["first_work_preview"] = {
+            "document_code": work_items[0].document_code,
+            "title": work_items[0].title,
+            "system_name": work_items[0].system_name,
+            "cas_messages": work_items[0].cas_messages[:4],
+            "causes": work_items[0].causes[:6],
+        }
+    return summary
+
+
+def write_analysis_artifacts(job_dir: Path, report: dict[str, Any]) -> tuple[Path, Path]:
+    json_path = job_dir / ANALYSIS_REPORT_JSON
+    md_path = job_dir / ANALYSIS_REPORT_MD
+    json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(render_analysis_markdown(report), encoding="utf-8")
+    return json_path, md_path
+
+
+def render_analysis_markdown(report: dict[str, Any]) -> str:
+    document = report.get("detected_document", {})
+    parser_match = report.get("parser_match", {})
+    rewrite_tasks = report.get("rewrite_tasks", [])
+    blueprint = report.get("extraction_blueprint", {})
+    meta = report.get("analysis_meta", {})
+
+    lines = [
+        "# Parser adaptation report",
+        "",
+        "## Document",
+        f"- Family: {document.get('family', '')}",
+        f"- Code or title: {document.get('document_code_or_title', '')}",
+        f"- Revision or version: {document.get('revision_or_version', '')}",
+        f"- Year: {document.get('document_year', '')}",
+        f"- Evidence pages: {', '.join(map(str, document.get('evidence_pages', [])))}",
+        "",
+        "## Assessment",
+        f"- Compatibility: {report.get('compatibility_assessment', '')}",
+        f"- Summary: {report.get('summary', '')}",
+        f"- Model: {meta.get('model', '')}",
+        f"- Reasoning effort: {meta.get('reasoning_effort', '')}",
+        f"- Temperature requested: {meta.get('temperature_requested', '')}",
+        f"- Temperature applied: {meta.get('temperature_applied', '')}",
+        f"- Page limit: {meta.get('page_limit', '')}",
+        "",
+        "## Parser Match",
+        f"- Work headers reusable: {parser_match.get('can_reuse_current_work_header_logic', False)}",
+        f"- Section detection reusable: {parser_match.get('can_reuse_current_section_detection', False)}",
+        f"- CAS extraction reusable: {parser_match.get('can_reuse_current_cas_extraction', False)}",
+        f"- Cause extraction reusable: {parser_match.get('can_reuse_current_cause_extraction', False)}",
+        f"- Step tree reusable: {parser_match.get('can_reuse_current_step_tree_logic', False)}",
+        "",
+        "## Rewrite Tasks",
+    ]
+
+    if not rewrite_tasks:
+        lines.append("- No rewrite tasks returned.")
+    else:
+        for index, task in enumerate(rewrite_tasks, 1):
+            lines.extend(
+                [
+                    f"### Task {index}",
+                    f"- Priority: {task.get('priority', '')}",
+                    f"- Parser area: {task.get('parser_area', '')}",
+                    f"- Current logic: {task.get('current_logic', '')}",
+                    f"- New pattern: {task.get('new_document_pattern', '')}",
+                    f"- Why it breaks: {task.get('why_it_breaks', '')}",
+                    f"- What to change: {task.get('what_to_change', '')}",
+                    f"- Code targets: {', '.join(task.get('suggested_code_targets', []))}",
+                    f"- Suggested regex or algorithm: {task.get('suggested_regex_or_algorithm', '')}",
+                    f"- Evidence pages: {', '.join(map(str, task.get('evidence_pages', [])))}",
+                    f"- Confidence: {task.get('confidence', '')}",
+                    "",
+                ]
+            )
+
+    lines.extend(
+        [
+            "## Extraction Blueprint",
+            f"- Work header patterns: {', '.join(blueprint.get('work_header_patterns', []))}",
+            f"- CAS patterns: {', '.join(blueprint.get('cas_patterns', []))}",
+            f"- Cause patterns: {', '.join(blueprint.get('cause_patterns', []))}",
+            f"- Step markers: {', '.join(blueprint.get('step_markers', []))}",
+            "",
+            "## Section Mapping",
+        ]
+    )
+
+    for item in blueprint.get("section_heading_map", []):
+        lines.append(
+            f"- {item.get('pdf_heading', '')} -> {item.get('target_field', '')}: {item.get('notes', '')}"
+        )
+
+    lines.extend(["", "## Migration Plan"])
+    for step in report.get("migration_plan", []):
+        lines.append(f"- {step}")
+
+    lines.extend(["", "## Risks"])
+    for risk in report.get("risks", []):
+        lines.append(f"- {risk}")
+
+    return "\n".join(lines).strip() + "\n"
