@@ -34,6 +34,11 @@ class AppRoutesTest(unittest.TestCase):
         self.assertIn("GPT-5.4 + reasoning", html)
         self.assertIn("pollJob(", html)
 
+    def test_health_returns_ok_json(self) -> None:
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"status": "ok"})
+
     def test_parse_missing_file_returns_json_for_fetch_requests(self) -> None:
         response = self.client.post(
             "/parse",
