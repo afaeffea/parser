@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import parser as parser_module
+from .env_loader import load_project_env
 from .models import WorkItem
 
+
+load_project_env()
 
 DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.4")
 DEFAULT_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "high")

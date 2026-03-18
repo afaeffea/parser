@@ -32,6 +32,8 @@ python app.py
 
 Переменные окружения:
 
+Создайте `.env` в корне проекта рядом с `app.py`. Можно взять шаблон из `.env.example` и заполнить его своим ключом OpenAI.
+
 ```bash
 OPENAI_API_KEY=...
 OPENAI_ANALYSIS_MODEL=gpt-5.4

@@ -11,6 +11,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 
 from fim_parser import Fim2010Parser
 from fim_parser.csv_export import write_exman_csv, write_op_csv
+from fim_parser.env_loader import load_project_env
 from fim_parser.llm_analysis import (
     ANALYSIS_REPORT_JSON,
     ANALYSIS_REPORT_MD,
@@ -19,6 +20,8 @@ from fim_parser.llm_analysis import (
     write_analysis_artifacts,
 )
 
+
+load_project_env()
 
 BASE_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = BASE_DIR / "generated"
