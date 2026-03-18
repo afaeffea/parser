@@ -3,68 +3,273 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Результат обработки</title>
+    <title>База знаний — {{ metadata.get('uploaded_filename', 'Результат обработки') }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
   </head>
-  <body>
-    <main class="shell">
-      <section class="hero">
-        <p class="eyebrow">Обработка завершена</p>
-        <h1>Результаты готовы</h1>
-        <p class="lead">
-          Файл: <strong>{{ metadata.get('uploaded_filename', '') }}</strong>.
-          Найдено работ: <strong>{{ metadata.get('works', 0) }}</strong>.
-          Строк в <code>exman</code>: <strong>{{ metadata.get('exman_rows', 0) }}</strong>.
-          Строк в <code>op</code>: <strong>{{ metadata.get('op_rows', 0) }}</strong>.
-        </p>
-      </section>
+  <body class="dashboard-body">
+    <header class="topbar">
+      <div class="topbar__brand">
+        <span class="topbar__logo">БЗ</span>
+        <div>
+          <p class="topbar__title">АвиаБЗ — Система формирования баз знаний</p>
+          <p class="topbar__subtitle">RRJ-95 / FIM parser</p>
+        </div>
+      </div>
 
-      <section class="panel">
-        {% if metadata.get('status') and metadata.get('status') != 'completed' %}
-        <div class="analysis-summary">
-          <h2>Статус обработки</h2>
-          <p>
-            Текущий этап: <strong>{{ metadata.get('stage_label', 'Обработка выполняется') }}</strong>.
-            Прогресс: <strong>{{ metadata.get('progress', 0) }}%</strong>.
-          </p>
-          {% if metadata.get('error_message') %}
-          <p class="error">{{ metadata.get('error_message') }}</p>
+      <nav class="topbar__nav" aria-label="Разделы">
+        <a class="topbar__link" href="{{ url_for('index') }}#documents">Документы</a>
+        <a class="topbar__link" href="{{ url_for('index') }}#templates">Шаблоны</a>
+        <a class="topbar__link" href="{{ url_for('index') }}#extraction">Извлечение</a>
+        <a class="topbar__link is-active" href="{{ url_for('result', job_id=job_id) }}">База знаний</a>
+        <a class="topbar__link" href="{{ url_for('index') }}#history">История</a>
+      </nav>
+
+      <div class="topbar__user">{{ role_label }}</div>
+    </header>
+
+    <main class="dashboard-shell">
+      <section class="view is-active">
+        <div class="view-head">
+          <div>
+            <h1>База знаний</h1>
+            <p>
+              Продукционные правила «ЕСЛИ — ТО»: {{ metadata.get('op_rows', 0) }} правил ·
+              {{ metadata.get('uploaded_filename', '') }}
+            </p>
+          </div>
+          {% if dashboard.export_url %}
+          <a class="button button--green" href="{{ dashboard.export_url }}">⬇ Экспорт CSV</a>
           {% endif %}
+        </div>
+
+        {% if metadata.get('status') and metadata.get('status') != 'completed' %}
+        <div class="warning-banner">
+          Текущий этап: <strong>{{ metadata.get('stage_label', 'Обработка выполняется') }}</strong>.
+          Прогресс: <strong>{{ metadata.get('progress', 0) }}%</strong>.
         </div>
         {% endif %}
 
         {% if metadata.get('parse_error') %}
-        <p class="warning">
-          Локальный парсер сработал с ошибкой: {{ metadata.get('parse_error') }}
-        </p>
-        {% endif %}
-
-        {% if metadata.get('llm_analysis_enabled') %}
-        <div class="analysis-summary">
-          <h2>LLM-анализ новой версии</h2>
-          {% if metadata.get('analysis_error') %}
-          <p class="error">{{ metadata.get('analysis_error') }}</p>
-          {% else %}
-          <p>
-            Совместимость: <strong>{{ metadata.get('analysis_compatibility', 'unknown') }}</strong>.
-            Найдено задач на переписывание: <strong>{{ metadata.get('analysis_task_count', 0) }}</strong>.
-          </p>
-          <p>{{ metadata.get('analysis_summary', '') }}</p>
-          {% endif %}
+        <div class="warning-banner warning-banner--danger">
+          Локальный парсер завершился с ошибкой: {{ metadata.get('parse_error') }}
         </div>
         {% endif %}
 
-        <div class="downloads">
-          {% for filename in files %}
-          <a class="download-card" href="{{ url_for('download', job_id=job_id, filename=filename) }}">
-            <span class="file-name">{{ filename }}</span>
-            <span class="file-action">Скачать</span>
-          </a>
-          {% endfor %}
+        {% if metadata.get('analysis_error') %}
+        <div class="warning-banner warning-banner--danger">
+          LLM-анализ завершился с ошибкой: {{ metadata.get('analysis_error') }}
+        </div>
+        {% elif metadata.get('llm_analysis_enabled') %}
+        <div class="warning-banner">
+          Совместимость: <strong>{{ metadata.get('analysis_compatibility', 'unknown') }}</strong>.
+          Найдено задач на переписывание: <strong>{{ metadata.get('analysis_task_count', 0) }}</strong>.
+        </div>
+        {% endif %}
+
+        {% if false and dashboard.knowledge_preview %}
+        <div class="success-banner">✓ CSV-файл сформирован и загружен. Совместим с АвиаТехПром.Терминал.</div>
+        <div class="data-card">
+          <table class="data-table rules-table">
+            <thead>
+              <tr>
+                <th>Шаг</th>
+                <th>ЕСЛИ (условие)</th>
+                <th>Результат</th>
+                <th>ТО (действие)</th>
+                <th>Ссылка</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in dashboard.knowledge_preview %}
+              <tr>
+                <td class="step-index">{{ row.step }}</td>
+                <td>{{ row.condition }}</td>
+                <td>
+                  <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
+                    {{ row.result }}
+                  </span>
+                </td>
+                <td>{{ row.action }}</td>
+                <td>{{ row.reference }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <div class="empty-state">
+          <strong>Превью правил пока недоступно.</strong>
+          <span>Файлы можно скачать ниже, даже если таблица еще не собрана для предпросмотра.</span>
+        </div>
+        {% endif %}
+
+        {% if dashboard.knowledge_rows %}
+        <div class="success-banner">Готовая база знаний сохранена в SQLite и может редактироваться без повторного парсинга PDF.</div>
+        <div class="data-card" id="knowledge">
+          <table class="data-table rules-table">
+            <thead>
+              <tr>
+                <th>Шаг</th>
+                <th>Если</th>
+                <th>Результат</th>
+                <th>То</th>
+                <th>Ссылка</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in dashboard.knowledge_rows %}
+              <tr>
+                <td class="step-index">{{ row.step }}</td>
+                <td>{{ row.condition }}</td>
+                <td>
+                  <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
+                    {{ row.result }}
+                  </span>
+                </td>
+                <td>{{ row.action }}</td>
+                <td>{{ row.reference }}</td>
+                <td>
+                  {% if row.editable %}
+                  <div class="rules-actions">
+                    <button type="button" class="ghost-button rules-actions__button" data-edit-rule="{{ row.id }}">Редакт.</button>
+                    <form method="post" action="{{ url_for('delete_knowledge_rule', job_id=job_id, rule_id=row.id) }}" class="inline-action-form">
+                      <button type="submit" class="ghost-button ghost-button--danger rules-actions__button">Удалить</button>
+                    </form>
+                  </div>
+                  {% else %}
+                  <span class="badge badge--muted">CSV</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% if row.editable %}
+              <tr class="rules-editor-row is-hidden" data-rule-form="{{ row.id }}" hidden>
+                <td colspan="6">
+                  <form method="post" action="{{ url_for('update_knowledge_rule', job_id=job_id, rule_id=row.id) }}" class="rule-editor">
+                    <input type="hidden" name="step_number" value="{{ row.step }}" />
+                    <div class="rule-editor__grid">
+                      <label class="rule-editor__field">
+                        <span>Условие</span>
+                        <input class="rule-editor__input" type="text" name="condition_text" value="{{ row.condition }}" />
+                      </label>
+                      <label class="rule-editor__field">
+                        <span>Результат</span>
+                        <input class="rule-editor__input" type="text" name="result_text" value="{{ row.result }}" />
+                      </label>
+                      <label class="rule-editor__field">
+                        <span>Действие</span>
+                        <input class="rule-editor__input" type="text" name="action_text" value="{{ row.action }}" />
+                      </label>
+                      <label class="rule-editor__field">
+                        <span>Документация</span>
+                        <input class="rule-editor__input" type="text" name="reference_text" value="{{ row.reference }}" />
+                      </label>
+                    </div>
+                    <div class="rule-editor__actions">
+                      <button type="submit" class="button button--dark button--small">Сохранить</button>
+                      <button type="button" class="button button--ghost button--small" data-cancel-rule="{{ row.id }}">Отмена</button>
+                    </div>
+                  </form>
+                </td>
+              </tr>
+              {% endif %}
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
+        <div class="downloads-block">
+          <div class="section-subhead">
+            <h2>Файлы результата</h2>
+            <a class="inline-link" href="{{ url_for('index') }}#documents">Вернуться к документам</a>
+          </div>
+          <div class="downloads-grid">
+            {% for filename in files %}
+            <a class="download-card" href="{{ url_for('download', job_id=job_id, filename=filename) }}">
+              <span class="download-card__name">{{ filename }}</span>
+              <span class="download-card__action">Скачать</span>
+            </a>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+
+      <section class="view is-active view--spaced">
+        <div class="view-head">
+          <div>
+            <h1>История обработки</h1>
+            <p>Журнал последних операций извлечения данных и формирования базы знаний.</p>
+          </div>
         </div>
 
-        <p class="back-link"><a href="{{ url_for('index') }}">Загрузить другой PDF</a></p>
+        <div class="data-card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Дата</th>
+                <th>Документ</th>
+                <th>Шаблон</th>
+                <th>Статус</th>
+                <th>Правил</th>
+                <th>CSV</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in dashboard.history %}
+              <tr>
+                <td>{{ item.date_label }}</td>
+                <td><a class="inline-link" href="{{ item.result_url }}">{{ item.filename }}</a></td>
+                <td>{{ item.template_label }}</td>
+                <td><span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span></td>
+                <td>{{ item.rules }}</td>
+                <td>
+                  {% if item.export_url %}
+                  <a class="badge badge--info badge--link" href="{{ item.export_url }}">{{ item.csv_label }}</a>
+                  {% else %}
+                  <span class="badge badge--muted">{{ item.csv_label }}</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </section>
     </main>
+
+    <script>
+      (() => {
+        const editButtons = Array.from(document.querySelectorAll("[data-edit-rule]"));
+        const cancelButtons = Array.from(document.querySelectorAll("[data-cancel-rule]"));
+
+        function toggleRuleForm(ruleId, visible) {
+          const row = document.querySelector(`[data-rule-form="${ruleId}"]`);
+          if (!row) {
+            return;
+          }
+          row.hidden = !visible;
+          row.classList.toggle("is-hidden", !visible);
+        }
+
+        editButtons.forEach((button) => {
+          button.addEventListener("click", () => {
+            const ruleId = button.getAttribute("data-edit-rule");
+            if (ruleId) {
+              toggleRuleForm(ruleId, true);
+            }
+          });
+        });
+
+        cancelButtons.forEach((button) => {
+          button.addEventListener("click", () => {
+            const ruleId = button.getAttribute("data-cancel-rule");
+            if (ruleId) {
+              toggleRuleForm(ruleId, false);
+            }
+          });
+        });
+      })();
+    </script>
   </body>
 </html>

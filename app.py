@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import csv
 import json
 import os
 import threading
 import uuid
 import zipfile
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from fim_parser import Fim2010Parser
-from fim_parser.csv_export import write_exman_csv, write_op_csv
+from fim_parser.csv_export import OP_HEADER, split_fim22_symptom, write_exman_csv, write_op_csv
 from fim_parser.env_loader import load_project_env
 from fim_parser.llm_analysis import (
     ANALYSIS_REPORT_JSON,
@@ -20,15 +22,54 @@ from fim_parser.llm_analysis import (
     build_local_parse_summary,
     write_analysis_artifacts,
 )
+from fim_parser.storage import (
+    create_document_record,
+    delete_rule as delete_persisted_rule,
+    init_storage,
+    list_documents as list_persisted_documents,
+    list_processing_history,
+    list_rules as list_persisted_rules,
+    list_templates as list_persisted_templates,
+    record_processing_history,
+    replace_rules_for_job,
+    update_rule as update_persisted_rule,
+    update_document_record,
+)
 
 
 load_project_env()
+init_storage()
 
 BASE_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = BASE_DIR / "generated"
 GENERATED_DIR.mkdir(exist_ok=True)
 JOB_META_NAME = "job_meta.json"
 NOT_FOUND_WORKS_MESSAGE = "Не удалось найти в PDF работы РУН/РПУН."
+ROLE_LABEL = "Специалист ИДСТУ СО РАН"
+
+TEMPLATE_CARDS = [
+    {
+        "id": "fim2010",
+        "title": "Таблица правил FIM 2010",
+        "kind": "Детерминированный профиль",
+        "fields": "8 полей",
+        "description": "Классический парсинг разделов, причин, шагов и переходов для версий семейства 2010 года.",
+    },
+    {
+        "id": "fim2022",
+        "title": "Гибридный профиль FIM 2022",
+        "kind": "Табличные симптомы",
+        "fields": "9 полей",
+        "description": "Учитывает табличные CAS, OCR-артефакты, вложенные ветвления и современный формат CSV-экспорта.",
+    },
+    {
+        "id": "autoadapt",
+        "title": "Автоадаптация GPT-5.4",
+        "kind": "Reasoning + vision",
+        "fields": "30 страниц",
+        "description": "Сравнивает новый PDF с текущей логикой парсера и предлагает профиль адаптации для новой версии.",
+    },
+]
 
 JOB_STAGES: dict[str, dict[str, Any]] = {
     "queued": {"label": "Задача создана", "progress": 2, "step": 0},
@@ -50,7 +91,12 @@ parser = Fim2010Parser()
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template(
+        "index.html",
+        error="",
+        dashboard=build_dashboard_state(),
+        role_label=ROLE_LABEL,
+    )
 
 
 @app.get("/health")
@@ -66,23 +112,33 @@ def parse_pdf():
         error_message = "Выберите PDF-файл."
         if expects_json:
             return jsonify({"error": error_message}), 400
-        return render_template("index.html", error=error_message), 400
+        return (
+            render_template(
+                "index.html",
+                error=error_message,
+                dashboard=build_dashboard_state(),
+                role_label=ROLE_LABEL,
+            ),
+            400,
+        )
 
     pdf_bytes = uploaded.read()
-    run_llm_analysis = request.form.get("enable_llm_analysis") == "on"
+    template_code = (request.form.get("template_code") or "").strip() or "fim2010"
+    run_llm_analysis = request.form.get("enable_llm_analysis") == "on" or template_code == "autoadapt"
     uploaded_filename = sanitize_uploaded_filename(uploaded.filename)
 
     job_id, job_dir, pdf_path = create_job(
         uploaded_filename=uploaded_filename,
         pdf_bytes=pdf_bytes,
         run_llm_analysis=run_llm_analysis,
+        template_code=template_code,
     )
 
     result_url = url_for("result", job_id=job_id)
     status_url = url_for("job_status", job_id=job_id)
 
     if expects_json and not app.config.get("JOB_RUN_INLINE", False):
-        start_background_job(job_id, job_dir, pdf_path, run_llm_analysis)
+        start_background_job(job_id, job_dir, pdf_path, run_llm_analysis, template_code)
         return (
             jsonify(
                 {
@@ -94,7 +150,7 @@ def parse_pdf():
             202,
         )
 
-    metadata = process_job(job_id, job_dir, pdf_path, run_llm_analysis)
+    metadata = process_job(job_id, job_dir, pdf_path, run_llm_analysis, template_code)
 
     if expects_json:
         return (
@@ -110,7 +166,15 @@ def parse_pdf():
 
     if metadata.get("status") == "failed":
         error_message = metadata.get("error_message") or metadata.get("parse_error") or "Не удалось обработать документ."
-        return render_template("index.html", error=error_message), 400
+        return (
+            render_template(
+                "index.html",
+                error=error_message,
+                dashboard=build_dashboard_state(),
+                role_label=ROLE_LABEL,
+            ),
+            400,
+        )
 
     return redirect(result_url)
 
@@ -143,6 +207,8 @@ def result(job_id: str):
         job_id=job_id,
         files=files,
         metadata=metadata,
+        dashboard=build_dashboard_state(selected_job_id=job_id),
+        role_label=ROLE_LABEL,
     )
 
 
@@ -154,7 +220,53 @@ def download(job_id: str, filename: str):
     return send_file(file_path, as_attachment=True, download_name=file_path.name)
 
 
-def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bool) -> dict[str, Any]:
+@app.post("/knowledge/<job_id>/rules/<int:rule_id>/update")
+def update_knowledge_rule(job_id: str, rule_id: int):
+    condition_text = normalize_rule_value(request.form.get("condition_text"), fallback="—")
+    result_text = normalize_rule_value(request.form.get("result_text"), fallback="—")
+    action_text = normalize_rule_value(request.form.get("action_text"), fallback="—")
+    reference_text = normalize_rule_value(request.form.get("reference_text"), fallback="—")
+    step_number = normalize_rule_value(request.form.get("step_number"), fallback=str(rule_id))
+
+    structured = split_fim22_symptom(condition_text if condition_text != "—" else "")
+    updated = update_persisted_rule(
+        job_id,
+        rule_id,
+        step_number=step_number,
+        condition_text=condition_text,
+        result_text=result_text,
+        action_text=action_text,
+        reference_text=reference_text,
+        alarm_text=structured.alarm,
+        bsto_source=structured.source,
+        bsto_index=structured.index,
+        fault_short_name=structured.short,
+        documentation_text=reference_text if reference_text != "—" else "",
+    )
+    if not updated:
+        abort(404)
+
+    rebuild_job_exports_from_rules(job_id)
+    return redirect(url_for("result", job_id=job_id) + "#knowledge")
+
+
+@app.post("/knowledge/<job_id>/rules/<int:rule_id>/delete")
+def delete_knowledge_rule(job_id: str, rule_id: int):
+    deleted = delete_persisted_rule(job_id, rule_id)
+    if not deleted:
+        abort(404)
+
+    rebuild_job_exports_from_rules(job_id)
+    return redirect(url_for("result", job_id=job_id) + "#knowledge")
+
+
+def process_job(
+    job_id: str,
+    job_dir: Path,
+    pdf_path: Path,
+    run_llm_analysis: bool,
+    template_code: str,
+) -> dict[str, Any]:
     parse_error = ""
     analysis_error = ""
     analysis_summary = ""
@@ -165,6 +277,7 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
     work_items = []
 
     update_job_metadata(job_dir, **stage_fields("parsing_pdf"))
+    update_document_record(job_id, status="running")
 
     try:
         work_items = Fim2010Parser().parse_bytes(pdf_path.read_bytes())
@@ -178,6 +291,7 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
             parse_error=parse_error,
             parse_success=False,
             works=0,
+            template_code=template_code,
         )
 
     section_code = work_items[0].document_code.split("-")[0] if work_items else "analysis"
@@ -195,6 +309,13 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
         zip_filename=zip_path.name,
         parse_error=parse_error,
         works=len(work_items),
+        template_code=template_code,
+    )
+    update_document_record(
+        job_id,
+        section_code=section_code,
+        template_code=template_code,
+        works_count=len(work_items),
     )
 
     try:
@@ -228,6 +349,7 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
                 parse_success=False,
                 works=0,
                 section_code=section_code,
+                template_code=template_code,
             )
 
         update_job_metadata(job_dir, **stage_fields("archiving"))
@@ -243,6 +365,7 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
             exman_rows=exman_rows,
             op_rows=op_rows,
             section_code=section_code,
+            template_code=template_code,
         )
 
     metadata = load_job_metadata(job_dir)
@@ -263,30 +386,67 @@ def process_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bo
             "analysis_task_count": analysis_task_count,
             "error_message": "",
             "files": list_job_files(job_dir),
+            "completed_at": iso_timestamp(),
+            "template_code": template_code,
         }
     )
     save_job_metadata(job_dir, metadata)
+    update_document_record(
+        job_id,
+        status="completed",
+        section_code=section_code,
+        template_code=template_code,
+        works_count=len(work_items),
+        exman_rows=exman_rows,
+        op_rows=op_rows,
+        parse_success=int(bool(work_items)),
+    )
+    store_generated_rules(job_id, job_dir, template_code)
+    record_processing_history(
+        job_id=job_id,
+        template_code=template_code,
+        rules_count=op_rows,
+        status="completed",
+        csv_exported=bool(exman_rows or op_rows),
+    )
     return metadata
 
 
-def start_background_job(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bool) -> None:
+def start_background_job(
+    job_id: str,
+    job_dir: Path,
+    pdf_path: Path,
+    run_llm_analysis: bool,
+    template_code: str,
+) -> None:
     worker = threading.Thread(
         target=process_job_safely,
-        args=(job_id, job_dir, pdf_path, run_llm_analysis),
+        args=(job_id, job_dir, pdf_path, run_llm_analysis, template_code),
         daemon=True,
         name=f"rrj95-job-{job_id}",
     )
     worker.start()
 
 
-def process_job_safely(job_id: str, job_dir: Path, pdf_path: Path, run_llm_analysis: bool) -> None:
+def process_job_safely(
+    job_id: str,
+    job_dir: Path,
+    pdf_path: Path,
+    run_llm_analysis: bool,
+    template_code: str,
+) -> None:
     try:
-        process_job(job_id, job_dir, pdf_path, run_llm_analysis)
+        process_job(job_id, job_dir, pdf_path, run_llm_analysis, template_code)
     except Exception as exc:
-        fail_job(job_dir, str(exc))
+        fail_job(job_dir, str(exc), template_code=template_code)
 
 
-def create_job(uploaded_filename: str, pdf_bytes: bytes, run_llm_analysis: bool) -> tuple[str, Path, Path]:
+def create_job(
+    uploaded_filename: str,
+    pdf_bytes: bytes,
+    run_llm_analysis: bool,
+    template_code: str,
+) -> tuple[str, Path, Path]:
     job_id = uuid.uuid4().hex[:10]
     job_dir = GENERATED_DIR / job_id
     job_dir.mkdir(exist_ok=True)
@@ -309,10 +469,22 @@ def create_job(uploaded_filename: str, pdf_bytes: bytes, run_llm_analysis: bool)
         "analysis_task_count": 0,
         "error_message": "",
         "section_code": "",
+        "template_code": template_code,
         "files": [],
+        "created_at": iso_timestamp(),
         **stage_fields("pdf_saved"),
     }
     save_job_metadata(job_dir, metadata)
+    create_document_record(
+        job_id=job_id,
+        filename=uploaded_filename,
+        filepath=str(pdf_path),
+        status="uploaded",
+        template_code=template_code,
+        llm_analysis_enabled=run_llm_analysis,
+        file_size=len(pdf_bytes),
+        pages_count=try_count_pdf_pages(pdf_path),
+    )
     return job_id, job_dir, pdf_path
 
 
@@ -348,8 +520,29 @@ def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any
     metadata.update(stage_fields("failed", status="failed"))
     metadata.update(updates)
     metadata["error_message"] = error_message or "Обработка завершилась с ошибкой."
+    metadata["failed_at"] = iso_timestamp()
     metadata["files"] = list_job_files(job_dir)
     save_job_metadata(job_dir, metadata)
+    job_id = metadata.get("job_id")
+    template_code = str(metadata.get("template_code") or updates.get("template_code") or "fim2010")
+    if job_id:
+        update_document_record(
+            str(job_id),
+            status="failed",
+            template_code=template_code,
+            parse_success=0,
+            works_count=int(metadata.get("works") or 0),
+            exman_rows=int(metadata.get("exman_rows") or 0),
+            op_rows=int(metadata.get("op_rows") or 0),
+            section_code=str(metadata.get("section_code") or ""),
+        )
+        record_processing_history(
+            job_id=str(job_id),
+            template_code=template_code,
+            rules_count=int(metadata.get("op_rows") or 0),
+            status="failed",
+            csv_exported=False,
+        )
     return metadata
 
 
@@ -369,9 +562,12 @@ def load_job_metadata(job_dir: Path) -> dict[str, Any]:
 
 
 def save_job_metadata(job_dir: Path, metadata: dict[str, Any]) -> None:
+    snapshot = dict(metadata)
+    snapshot.setdefault("created_at", iso_timestamp())
+    snapshot["updated_at"] = iso_timestamp()
     metadata_path = job_dir / JOB_META_NAME
     temp_path = metadata_path.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
     temp_path.replace(metadata_path)
 
 
@@ -391,6 +587,572 @@ def wants_json_response() -> bool:
     requested_with = request.headers.get("X-Requested-With", "").lower()
     accept = request.headers.get("Accept", "").lower()
     return requested_with == "fetch" or "application/json" in accept
+
+
+def build_dashboard_state(selected_job_id: str | None = None) -> dict[str, Any]:
+    sync_storage_from_generated()
+    jobs = collect_dashboard_jobs()
+    selected_job = next((job for job in jobs if job["job_id"] == selected_job_id), None)
+    if selected_job is None:
+        selected_job = next((job for job in jobs if job["status"] == "completed"), jobs[0] if jobs else None)
+    knowledge_preview = build_rule_preview(selected_job) if selected_job else []
+    knowledge_rows = build_rule_rows(selected_job) if selected_job else []
+
+    return {
+        "documents": jobs[:8],
+        "history": build_history_rows(),
+        "templates": build_template_cards(),
+        "stats": {
+            "documents_total": len(jobs),
+            "processed_total": sum(1 for job in jobs if job["status"] == "completed"),
+            "rules_total": sum(int(job["rules"]) for job in jobs),
+        },
+        "selected_job": selected_job,
+        "knowledge_preview": knowledge_preview,
+        "knowledge_rows": knowledge_rows,
+        "export_url": selected_job["export_url"] if selected_job else "",
+    }
+
+
+def collect_dashboard_jobs() -> list[dict[str, Any]]:
+    persisted = list_persisted_documents()
+    if not persisted:
+        return collect_jobs_from_filesystem()
+
+    jobs: list[dict[str, Any]] = []
+    for row in persisted:
+        job_id = row["job_id"]
+        job_dir = GENERATED_DIR / job_id
+        files = list_job_files(job_dir) if job_dir.exists() else []
+        zip_name = first_matching(files, lambda name: name.endswith(".zip"))
+        csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+        status_label, status_tone = humanize_status(str(row.get("status") or "queued"))
+        jobs.append(
+            {
+                "job_id": job_id,
+                "job_dir": job_dir,
+                "filename": row.get("filename") or infer_uploaded_filename(files),
+                "status": str(row.get("status") or "queued"),
+                "status_label": status_label,
+                "status_tone": status_tone,
+                "rules": int(row.get("rules_count") or row.get("op_rows") or row.get("exman_rows") or row.get("works_count") or 0),
+                "template_label": row.get("template_name") or infer_template_label({"llm_analysis_enabled": row.get("llm_analysis_enabled")}, str(row.get("filename") or "")),
+                "date_label": format_timestamp_label(str(row.get("processed_at") or row.get("updated_at") or row.get("created_at") or "")),
+                "date_sort": parse_sort_timestamp(str(row.get("processed_at") or row.get("updated_at") or row.get("created_at") or "")),
+                "csv_label": "Экспортирован" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
+                "csv_tone": "info" if csv_name or zip_name or row.get("csv_exported") else "muted",
+                "result_url": url_for("result", job_id=job_id),
+                "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
+                if (zip_name or csv_name)
+                else "",
+            }
+        )
+
+    jobs.sort(key=lambda item: item["date_sort"], reverse=True)
+    return jobs
+
+
+def build_rule_preview(selected_job: dict[str, Any], limit: int = 6) -> list[dict[str, str]]:
+    rows = list_persisted_rules(selected_job["job_id"], limit=limit)
+    if rows:
+        return [
+            {
+                "step": row.get("step_number") or "—",
+                "condition": row.get("condition_text") or "—",
+                "result": row.get("result_text") or "—",
+                "action": row.get("action_text") or "—",
+                "reference": row.get("reference_text") or "—",
+            }
+            for row in rows
+        ]
+
+    job_dir = selected_job.get("job_dir")
+    if isinstance(job_dir, Path):
+        return preview_rules_from_csv(job_dir, limit=limit)
+    return []
+
+
+def preview_rules_from_csv(job_dir: Path, limit: int = 6) -> list[dict[str, str]]:
+    files = list_job_files(job_dir)
+    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+    if not op_name:
+        return []
+
+    rows: list[dict[str, str]] = []
+    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter=";")
+        for index, row in enumerate(reader, 1):
+            rows.append(
+                {
+                    "step": str(index),
+                    "condition": row.get("Работа::Наименование") or row.get("Работа::CAS") or "—",
+                    "result": row.get("Работа::Результат") or "—",
+                    "action": row.get("#Работа::Наименование") or "—",
+                    "reference": row.get("Работа::Документация") or "—",
+                }
+            )
+            if len(rows) >= limit:
+                break
+    return rows
+
+
+def build_rule_preview(selected_job: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
+    return build_rule_rows(selected_job, limit=limit)
+
+
+def build_rule_rows(selected_job: dict[str, Any], limit: int | None = None) -> list[dict[str, Any]]:
+    rows = list_persisted_rules(selected_job["job_id"], limit=limit)
+    if rows:
+        return [
+            {
+                "id": row.get("id"),
+                "step": row.get("step_number") or str(row.get("sort_order") or "—"),
+                "condition": row.get("condition_text") or build_condition_summary(row),
+                "result": row.get("result_text") or "—",
+                "action": row.get("action_text") or "—",
+                "reference": row.get("reference_text") or row.get("documentation_text") or "—",
+                "editable": True,
+            }
+            for row in rows
+        ]
+
+    job_dir = selected_job.get("job_dir")
+    if isinstance(job_dir, Path):
+        return preview_rules_from_csv_snapshot(job_dir, limit=limit)
+    return []
+
+
+def preview_rules_from_csv_snapshot(job_dir: Path, limit: int | None = 6) -> list[dict[str, Any]]:
+    files = list_job_files(job_dir)
+    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+    if not op_name:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter=";")
+        for index, row in enumerate(reader, 1):
+            rows.append(
+                {
+                    "step": str(index),
+                    "condition": build_condition_summary(
+                        {
+                            "alarm_text": row.get(OP_HEADER[0], ""),
+                            "bsto_source": row.get(OP_HEADER[1], ""),
+                            "bsto_index": row.get(OP_HEADER[2], ""),
+                            "fault_short_name": row.get(OP_HEADER[3], ""),
+                            "work_name": row.get(OP_HEADER[6], ""),
+                        }
+                    ),
+                    "result": row.get(OP_HEADER[7]) or "—",
+                    "action": row.get(OP_HEADER[8]) or "—",
+                    "reference": row.get(OP_HEADER[5]) or "—",
+                    "editable": False,
+                }
+            )
+            if limit is not None and len(rows) >= limit:
+                break
+    return rows
+
+
+def build_condition_summary(rule: dict[str, Any]) -> str:
+    parts = [
+        str(rule.get("alarm_text") or "").strip(),
+        str(rule.get("bsto_source") or "").strip(),
+        str(rule.get("bsto_index") or "").strip(),
+        str(rule.get("fault_short_name") or "").strip(),
+    ]
+    summary = " ".join(part for part in parts if part)
+    if summary:
+        return summary
+    fallback = str(rule.get("condition_text") or rule.get("work_name") or "").strip()
+    return fallback or "—"
+
+
+def normalize_rule_value(value: Any, *, fallback: str) -> str:
+    cleaned = str(value or "").strip()
+    return cleaned or fallback
+
+
+def build_template_cards() -> list[dict[str, str]]:
+    templates = list_persisted_templates()
+    if not templates:
+        return TEMPLATE_CARDS
+
+    return [
+        {
+            "id": template["code"],
+            "title": template["name"],
+            "kind": template["type"],
+            "fields": f"{template['fields_count']} полей",
+            "description": template["description"],
+        }
+        for template in templates
+    ]
+
+
+def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    for job_dir in GENERATED_DIR.iterdir():
+        if not job_dir.is_dir():
+            continue
+
+        metadata = load_job_metadata(job_dir)
+        if not metadata:
+            continue
+
+        files = list_job_files(job_dir)
+        job_id = metadata.get("job_id") or job_dir.name
+        uploaded_filename = metadata.get("uploaded_filename") or infer_uploaded_filename(files)
+        status = str(metadata.get("status") or "queued")
+        status_label, status_tone = humanize_status(status)
+        rules = int(metadata.get("op_rows") or metadata.get("exman_rows") or metadata.get("works") or 0)
+        zip_name = first_matching(files, lambda name: name.endswith(".zip"))
+        csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+
+        jobs.append(
+            {
+                "job_id": job_id,
+                "job_dir": job_dir,
+                "filename": uploaded_filename,
+                "status": status,
+                "status_label": status_label,
+                "status_tone": status_tone,
+                "rules": rules,
+                "template_label": infer_template_label(metadata, uploaded_filename),
+                "date_label": format_job_timestamp(metadata, job_dir),
+                "date_sort": build_sort_timestamp(metadata, job_dir),
+                "csv_label": "Экспортирован" if csv_name or zip_name else "Нет CSV",
+                "csv_tone": "info" if csv_name or zip_name else "muted",
+                "result_url": url_for("result", job_id=job_id),
+                "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
+                if (zip_name or csv_name)
+                else "",
+            }
+        )
+
+    jobs.sort(key=lambda item: item["date_sort"], reverse=True)
+    return jobs
+
+
+def build_history_rows() -> list[dict[str, Any]]:
+    rows = list_processing_history(limit=10)
+    if not rows:
+        return collect_dashboard_jobs()[:10]
+
+    history: list[dict[str, Any]] = []
+    for row in rows:
+        status_label, status_tone = humanize_status(str(row.get("status") or "queued"))
+        job_id = str(row["job_id"])
+        job_dir = GENERATED_DIR / job_id
+        files = list_job_files(job_dir) if job_dir.exists() else []
+        zip_name = first_matching(files, lambda name: name.endswith(".zip"))
+        csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+        history.append(
+            {
+                "job_id": job_id,
+                "filename": row.get("filename") or infer_uploaded_filename(files),
+                "status": row.get("status") or "queued",
+                "status_label": status_label,
+                "status_tone": status_tone,
+                "rules": int(row.get("rules_count") or 0),
+                "template_label": row.get("template_name") or infer_template_label({}, str(row.get("filename") or "")),
+                "date_label": format_timestamp_label(str(row.get("processed_at") or "")),
+                "date_sort": parse_sort_timestamp(str(row.get("processed_at") or "")),
+                "csv_label": "Экспортирован" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
+                "csv_tone": "info" if csv_name or zip_name or row.get("csv_exported") else "muted",
+                "result_url": url_for("result", job_id=job_id),
+                "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
+                if (zip_name or csv_name)
+                else "",
+            }
+        )
+    return history
+
+
+def infer_uploaded_filename(files: list[str]) -> str:
+    guessed = first_matching(files, lambda name: name.lower().endswith(".pdf"))
+    return guessed or "Без названия"
+
+
+def infer_template_label(metadata: dict[str, Any], uploaded_filename: str) -> str:
+    if metadata.get("template_code") == "autoadapt" or metadata.get("llm_analysis_enabled"):
+        return "Автоадаптация GPT-5.4"
+    if metadata.get("template_code") == "fim2022" or "2022" in uploaded_filename.lower():
+        return "Гибридный профиль FIM 2022"
+    return "Таблица правил FIM 2010"
+
+
+def infer_template_code(metadata: dict[str, Any], uploaded_filename: str) -> str:
+    explicit = str(metadata.get("template_code") or "").strip()
+    if explicit:
+        return explicit
+    if metadata.get("llm_analysis_enabled"):
+        return "autoadapt"
+    if "2022" in uploaded_filename.lower():
+        return "fim2022"
+    return "fim2010"
+
+
+def humanize_status(status: str) -> tuple[str, str]:
+    return {
+        "completed": ("Обработан", "success"),
+        "failed": ("Ошибка", "danger"),
+        "running": ("В работе", "info"),
+        "queued": ("Ожидает", "warning"),
+    }.get(status, ("Ожидает", "warning"))
+
+
+def build_sort_timestamp(metadata: dict[str, Any], job_dir: Path) -> float:
+    raw = metadata.get("completed_at") or metadata.get("updated_at") or metadata.get("created_at")
+    if raw:
+        try:
+            return datetime.fromisoformat(str(raw)).timestamp()
+        except ValueError:
+            pass
+    return job_dir.stat().st_mtime
+
+
+def format_job_timestamp(metadata: dict[str, Any], job_dir: Path) -> str:
+    return datetime.fromtimestamp(build_sort_timestamp(metadata, job_dir)).strftime("%d.%m.%Y %H:%M")
+
+
+def parse_sort_timestamp(value: str) -> float:
+    if value:
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            pass
+    return 0.0
+
+
+def format_timestamp_label(value: str) -> str:
+    if value:
+        try:
+            return datetime.fromisoformat(value).strftime("%d.%m.%Y %H:%M")
+        except ValueError:
+            pass
+    return "—"
+
+
+def try_count_pdf_pages(pdf_path: Path) -> int | None:
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None
+
+    try:
+        sample = pdf_path.read_bytes()
+        if not sample.startswith(b"%PDF") or b"%%EOF" not in sample[-64:]:
+            return None
+        return len(PdfReader(str(pdf_path)).pages)
+    except Exception:
+        return None
+
+
+def store_generated_rules(job_id: str, job_dir: Path, template_code: str) -> None:
+    replace_rules_for_job(job_id, parse_rules_from_op_csv(job_dir), template_code)
+
+
+def parse_rules_from_op_csv(job_dir: Path) -> list[dict[str, str]]:
+    files = list_job_files(job_dir)
+    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+    if not op_name:
+        return []
+
+    rules: list[dict[str, str]] = []
+    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter=";")
+        for index, row in enumerate(reader, 1):
+            rules.append(
+                {
+                    "step_number": row.get("Работа::Наименование") or str(index),
+                    "condition_text": row.get("Работа::Аварийно-сигнальные сообщения")
+                    or row.get("Работа::Сообщение БСТО - Краткое описание неисправности")
+                    or row.get("Работа::LOCAL")
+                    or row.get("Работа::Наименование")
+                    or "—",
+                    "result_text": row.get("Работа::Результат") or "—",
+                    "action_text": row.get("#Работа::Наименование") or "—",
+                    "reference_text": row.get("Работа::Документация") or "—",
+                }
+            )
+    return rules
+
+
+def parse_rules_from_op_csv(job_dir: Path) -> list[dict[str, str]]:
+    files = list_job_files(job_dir)
+    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
+    if not op_name:
+        return []
+
+    rules: list[dict[str, str]] = []
+    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter=";")
+        for index, row in enumerate(reader, 1):
+            alarm_text = row.get(OP_HEADER[0], "")
+            bsto_source = row.get(OP_HEADER[1], "")
+            bsto_index = row.get(OP_HEADER[2], "")
+            fault_short_name = row.get(OP_HEADER[3], "")
+            system_name = row.get(OP_HEADER[4], "")
+            documentation_text = row.get(OP_HEADER[5], "")
+            work_name = row.get(OP_HEADER[6], "")
+            result_text = row.get(OP_HEADER[7]) or "—"
+            action_text = row.get(OP_HEADER[8]) or "—"
+            rules.append(
+                {
+                    "step_number": str(index),
+                    "condition_text": build_condition_summary(
+                        {
+                            "alarm_text": alarm_text,
+                            "bsto_source": bsto_source,
+                            "bsto_index": bsto_index,
+                            "fault_short_name": fault_short_name,
+                            "work_name": work_name,
+                        }
+                    ),
+                    "result_text": result_text,
+                    "action_text": action_text,
+                    "reference_text": documentation_text or "—",
+                    "alarm_text": alarm_text,
+                    "bsto_source": bsto_source,
+                    "bsto_index": bsto_index,
+                    "fault_short_name": fault_short_name,
+                    "system_name": system_name,
+                    "documentation_text": documentation_text,
+                    "work_name": work_name,
+                    "sort_order": index,
+                }
+            )
+    return rules
+
+
+def rebuild_job_exports_from_rules(job_id: str) -> None:
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        return
+
+    metadata = load_job_metadata(job_dir)
+    rules = list_persisted_rules(job_id)
+    files = list_job_files(job_dir)
+    op_name = str(metadata.get("op_filename") or first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv")))
+    if not op_name:
+        section_code = str(metadata.get("section_code") or "analysis")
+        op_name = f"op_rrj95.{section_code}.csv"
+    op_path = job_dir / op_name
+    op_rows = write_rules_snapshot_csv(op_path, rules)
+
+    exman_name = str(metadata.get("exman_filename") or first_matching(files, lambda name: name.startswith("exman_rrj95.") and name.endswith(".csv")))
+    zip_name = str(metadata.get("zip_filename") or first_matching(files, lambda name: name.endswith(".zip")))
+    if not zip_name:
+        section_code = str(metadata.get("section_code") or "analysis")
+        zip_name = f"rrj95_{section_code}_{job_id}.zip"
+    zip_path = job_dir / zip_name
+    exman_path = job_dir / exman_name if exman_name else job_dir / "__missing_exman__.csv"
+    build_zip_archive(job_dir, zip_path, exman_path, op_path)
+
+    template_code = infer_template_code(metadata, str(metadata.get("uploaded_filename") or ""))
+    update_job_metadata(
+        job_dir,
+        op_filename=op_name,
+        zip_filename=zip_name,
+        op_rows=op_rows,
+        files=list_job_files(job_dir),
+        template_code=template_code,
+    )
+    update_document_record(job_id, op_rows=op_rows, template_code=template_code)
+    record_processing_history(
+        job_id=job_id,
+        template_code=template_code,
+        rules_count=op_rows,
+        status=str(metadata.get("status") or "completed"),
+        csv_exported=True,
+    )
+
+
+def write_rules_snapshot_csv(path: Path, rules: list[dict[str, Any]]) -> int:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow(OP_HEADER)
+        for rule in rules:
+            writer.writerow(
+                [
+                    rule.get("alarm_text", ""),
+                    rule.get("bsto_source", ""),
+                    rule.get("bsto_index", ""),
+                    rule.get("fault_short_name", ""),
+                    rule.get("system_name", ""),
+                    rule.get("documentation_text") or rule.get("reference_text", ""),
+                    rule.get("work_name", ""),
+                    rule.get("result_text", ""),
+                    rule.get("action_text", ""),
+                ]
+            )
+    return len(rules)
+
+
+def sync_storage_from_generated() -> None:
+    for job_dir in GENERATED_DIR.iterdir():
+        if not job_dir.is_dir():
+            continue
+
+        metadata = load_job_metadata(job_dir)
+        if not metadata:
+            continue
+
+        files = list_job_files(job_dir)
+        job_id = str(metadata.get("job_id") or job_dir.name)
+        filename = str(metadata.get("uploaded_filename") or infer_uploaded_filename(files))
+        pdf_name = first_matching(files, lambda name: name.lower().endswith(".pdf"))
+        pdf_path = job_dir / pdf_name if pdf_name else job_dir / filename
+        template_code = infer_template_code(metadata, filename)
+
+        create_document_record(
+            job_id=job_id,
+            filename=filename,
+            filepath=str(pdf_path),
+            status=str(metadata.get("status") or "queued"),
+            template_code=template_code,
+            llm_analysis_enabled=bool(metadata.get("llm_analysis_enabled")),
+            file_size=pdf_path.stat().st_size if pdf_path.exists() else 0,
+            pages_count=try_count_pdf_pages(pdf_path) if pdf_path.exists() else None,
+        )
+        update_document_record(
+            job_id,
+            section_code=str(metadata.get("section_code") or ""),
+            works_count=int(metadata.get("works") or 0),
+            exman_rows=int(metadata.get("exman_rows") or 0),
+            op_rows=int(metadata.get("op_rows") or 0),
+            parse_success=int(bool(metadata.get("parse_success"))),
+            template_code=template_code,
+            status=str(metadata.get("status") or "queued"),
+        )
+
+        if any(name.startswith("op_rrj95.") and name.endswith(".csv") for name in files):
+            store_generated_rules(job_id, job_dir, template_code)
+
+        if metadata.get("status"):
+            record_processing_history(
+                job_id=job_id,
+                template_code=template_code,
+                rules_count=int(metadata.get("op_rows") or 0),
+                status=str(metadata.get("status") or "queued"),
+                csv_exported=any(
+                    name.endswith(".zip") or (name.startswith("op_rrj95.") and name.endswith(".csv"))
+                    for name in files
+                ),
+            )
+
+
+def first_matching(files: list[str], predicate: Callable[[str], bool]) -> str:
+    for name in files:
+        if predicate(name):
+            return name
+    return ""
+
+
+def iso_timestamp() -> str:
+    return datetime.now().isoformat(timespec="seconds")
 
 
 if __name__ == "__main__":
