@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pdfplumber
 
+from . import learned_patterns as _lp
 from .models import StepNode, Transition, WorkItem
 
 
@@ -19,13 +20,7 @@ COPYRIGHT_RE = re.compile(r"^Собственность .+ защищены$")
 BLANK_PAGE_RE = re.compile(r"^НЕ ЗАПОЛНЯЕТСЯ$")
 SECTION_CAPTION_RE = re.compile(r"^\d{2}\s+[—-]\s+.+$")
 WORK_HEADER_RE = re.compile(r"^(?:РАБОТА|Работа)\s+(\d{2}-\d{2}-\d{2}-\d{3}-\d{3})$")
-SECTION_HEADER_RE = re.compile(
-    r"^(?:\d+|[А-ЯA-Z])\.\s+"
-    r"(Признаки неисправности|Возможные причины|Подготовительная информация|"
-    r"Подготовительные работы|Подтверждение неисправности|Поиск и устранение неисправности|"
-    r"Подтверждение устранения неисправности|Заключительные работы|Дополнительная информация)"
-    r"[:.]?$"
-)
+# SECTION_HEADER_RE is built dynamically from SECTION_KEYS below (see _build_section_header_re)
 TOP_MARKER_RE = re.compile(r"^(?P<marker>[А-ЯA-Z])\.\s+(?P<text>.+)$")
 NUM_MARKER_RE = re.compile(r"^\((?P<marker>\d+)\)\s+(?P<text>.+)$")
 LETTER_MARKER_RE = re.compile(r"^\((?P<marker>[A-Za-zА-Яа-я])\)\s+(?P<text>.+)$")
@@ -120,6 +115,35 @@ SECTION_KEYS = {
     "Заключительные работы": "closing",
     "Дополнительная информация": "notes",
 }
+# Merge in learned section aliases (e.g. discovered via LLM blueprint analysis)
+SECTION_KEYS.update(_lp.get_section_aliases())
+
+
+def _build_section_header_re() -> re.Pattern:
+    """Build SECTION_HEADER_RE dynamically from the current SECTION_KEYS dict."""
+    names = "|".join(re.escape(k) for k in sorted(SECTION_KEYS, key=len, reverse=True))
+    return re.compile(r"^(?:\d+|[А-ЯA-Z])\.\s+(" + names + r")[:.]?$")
+
+
+# CID→character replacement table loaded from learned_patterns (and built-ins)
+_CID_MAP: dict[str, str] = _lp.get_cid_map()
+
+SECTION_HEADER_RE: re.Pattern = _build_section_header_re()
+
+
+def reload_patterns() -> None:
+    """
+    Reload learned_patterns from disk and refresh all module-level matching
+    state: CID replacement table, SECTION_KEYS aliases, SECTION_HEADER_RE.
+    Call this after saving new patterns via learned_patterns.update_from_blueprint().
+    """
+    global SECTION_HEADER_RE, _CID_MAP
+    _lp.invalidate_cache()
+    _CID_MAP = _lp.get_cid_map()
+    SECTION_KEYS.update(_lp.get_section_aliases())
+    SECTION_HEADER_RE = _build_section_header_re()
+
+
 SECTION_NUMBERS = {
     "symptoms": "1",
     "causes": "2",
@@ -893,12 +917,8 @@ def normalize_spaces(text: str) -> str:
 
 
 def _cid_replace(m: re.Match) -> str:
-    cid = int(m.group(0)[5:-1])
-    if cid == 3:
-        return " "
-    if cid == 995:
-        return "-"
-    return ""
+    # Use the module-level _CID_MAP which merges built-ins with learned patterns.
+    return _CID_MAP.get(m.group(0)[5:-1], "")
 
 
 def capitalize_first(text: str) -> str:

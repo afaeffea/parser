@@ -13,15 +13,26 @@ from typing import Any, Callable
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from fim_parser import Fim2010Parser
-from fim_parser.csv_export import OP_HEADER, split_fim22_symptom, write_exman_csv, write_op_csv
+from fim_parser.csv_export import (
+    OP_HEADER,
+    split_fim22_symptom,
+    write_exman_csv,
+    write_exman_csv_from_llm_data,
+    write_op_csv,
+    write_op_csv_from_llm_data,
+)
 from fim_parser.env_loader import load_project_env
 from fim_parser.llm_analysis import (
     ANALYSIS_REPORT_JSON,
     ANALYSIS_REPORT_MD,
+    CONFIDENCE_THRESHOLD,
     ParserAdaptationAnalyzer,
     build_local_parse_summary,
+    compute_parse_confidence,
     write_analysis_artifacts,
 )
+from fim_parser import learned_patterns as _lp
+from fim_parser.parser import reload_patterns
 from fim_parser.storage import (
     create_document_record,
     delete_rule as delete_persisted_rule,
@@ -284,6 +295,11 @@ def process_job(
     except Exception as exc:
         parse_error = str(exc)
 
+    parse_confidence = compute_parse_confidence(work_items)
+    llm_extraction_needed = run_llm_analysis and (
+        not work_items or parse_confidence < CONFIDENCE_THRESHOLD
+    )
+
     if not work_items and not run_llm_analysis:
         return fail_job(
             job_dir,
@@ -318,14 +334,33 @@ def process_job(
         works_count=len(work_items),
     )
 
+    llm_items: list[dict] = []
+
     try:
-        if work_items:
+        if work_items and not llm_extraction_needed:
             update_job_metadata(job_dir, **stage_fields("writing_csv"))
             exman_rows = write_exman_csv(work_items, exman_path)
             op_rows = write_op_csv(work_items, op_path)
 
         if run_llm_analysis:
             analyzer = ParserAdaptationAnalyzer()
+
+            # ── LLM direct extraction (low-confidence or zero results) ──────
+            if llm_extraction_needed:
+                try:
+                    llm_items = analyzer.extract_work_items(
+                        pdf_path=pdf_path,
+                        job_dir=job_dir,
+                        progress_callback=lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key)),
+                    )
+                    if llm_items:
+                        update_job_metadata(job_dir, **stage_fields("writing_csv"))
+                        exman_rows = write_exman_csv_from_llm_data(llm_items, exman_path)
+                        op_rows = write_op_csv_from_llm_data(llm_items, op_path)
+                except Exception as exc:
+                    analysis_error = str(exc)
+
+            # ── LLM structural analysis (always runs when LLM is enabled) ───
             try:
                 report = analyzer.analyze_pdf(
                     pdf_path=pdf_path,
@@ -337,10 +372,15 @@ def process_job(
                 analysis_summary = report.get("summary", "")
                 analysis_compatibility = report.get("compatibility_assessment", "")
                 analysis_task_count = len(report.get("rewrite_tasks", []))
+                # Persist any new patterns the LLM discovered
+                blueprint = report.get("extraction_blueprint", {})
+                if _lp.update_from_blueprint(blueprint, current_section_keys=set()):
+                    reload_patterns()
             except Exception as exc:
-                analysis_error = str(exc)
+                if not analysis_error:
+                    analysis_error = str(exc)
 
-        if not work_items and analysis_error:
+        if not work_items and not llm_items and analysis_error:
             return fail_job(
                 job_dir,
                 analysis_error or parse_error or NOT_FOUND_WORKS_MESSAGE,
@@ -377,7 +417,9 @@ def process_job(
             "works": len(work_items),
             "exman_rows": exman_rows,
             "op_rows": op_rows,
-            "parse_success": bool(work_items),
+            "parse_success": bool(work_items) or bool(llm_items),
+            "parse_confidence": round(parse_confidence, 3),
+            "llm_extraction_used": bool(llm_items),
             "parse_error": parse_error,
             "llm_analysis_enabled": run_llm_analysis,
             "analysis_error": analysis_error,

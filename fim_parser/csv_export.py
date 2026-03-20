@@ -256,3 +256,69 @@ def write_op_csv(work_items: list[WorkItem], path: Path) -> int:
                     )
                     count += 1
     return count
+
+
+def write_exman_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
+    """
+    Write EXMAN CSV from LLM-extracted work items (list of dicts matching
+    EXTRACTION_SCHEMA["work_items"]).  Mirrors write_exman_csv() but accepts
+    the raw dicts returned by ParserAdaptationAnalyzer.extract_work_items().
+    """
+    count = 0
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow(EXMAN_HEADER)
+        for item in llm_items:
+            system = normalize_for_exman(item.get("system_name", ""))
+            causes = item.get("causes") or [""]
+            for cas in item.get("cas_messages") or [""]:
+                normalized_cas = normalize_symptom_for_export(cas, normalize_for_exman)
+                for cause in causes:
+                    writer.writerow(
+                        [
+                            normalized_cas.alarm,
+                            normalized_cas.source,
+                            normalized_cas.index,
+                            normalized_cas.short,
+                            "",
+                            "",
+                            "",
+                            system,
+                            normalize_for_exman(cause),
+                            item.get("document_code", ""),
+                        ]
+                    )
+                    count += 1
+    return count
+
+
+def write_op_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
+    """
+    Write OP CSV from LLM-extracted work items.  Uses the pre-built transitions
+    list returned by the LLM instead of building a step tree.
+    """
+    count = 0
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow(OP_HEADER)
+        for item in llm_items:
+            system = normalize_for_op(item.get("system_name", ""))
+            transitions = item.get("transitions") or []
+            for cas in item.get("cas_messages") or [""]:
+                normalized_cas = normalize_symptom_for_export(cas, normalize_for_op)
+                for t in transitions:
+                    writer.writerow(
+                        [
+                            normalized_cas.alarm,
+                            normalized_cas.source,
+                            normalized_cas.index,
+                            normalized_cas.short,
+                            system,
+                            item.get("document_code", ""),
+                            t.get("current_step", ""),
+                            t.get("result", ""),
+                            t.get("next_step", ""),
+                        ]
+                    )
+                    count += 1
+    return count

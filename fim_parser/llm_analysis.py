@@ -26,6 +26,56 @@ ANALYSIS_REPORT_JSON = "parser_adaptation_report.json"
 ANALYSIS_REPORT_MD = "parser_adaptation_report.md"
 ANALYSIS_EXCERPT_PDF = "analysis_first_30_pages.pdf"
 
+# Confidence threshold below which LLM extraction is triggered automatically.
+CONFIDENCE_THRESHOLD = float(os.getenv("PARSER_CONFIDENCE_THRESHOLD", "0.6"))
+
+# Schema for direct work-item extraction (bypasses rule-based parsing entirely).
+EXTRACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "work_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "document_code": {"type": "string"},
+                    "system_name": {"type": "string"},
+                    "cas_messages": {"type": "array", "items": {"type": "string"}},
+                    "causes": {"type": "array", "items": {"type": "string"}},
+                    "preparatory_steps": {"type": "array", "items": {"type": "string"}},
+                    "transitions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "step_type": {"type": "string"},
+                                "current_step": {"type": "string"},
+                                "result": {"type": "string"},
+                                "next_step": {"type": "string"},
+                            },
+                            "required": ["step_type", "current_step", "result", "next_step"],
+                        },
+                    },
+                    "resolution_confirmation_steps": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": [
+                    "document_code",
+                    "system_name",
+                    "cas_messages",
+                    "causes",
+                    "preparatory_steps",
+                    "transitions",
+                    "resolution_confirmation_steps",
+                ],
+            },
+        }
+    },
+    "required": ["work_items"],
+}
+
 ANALYSIS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -289,6 +339,76 @@ class ParserAdaptationAnalyzer:
             time.sleep(self.poll_interval_sec)
         raise TimeoutError(f"LLM-анализ не завершился за {self.timeout_sec} секунд.")
 
+    def extract_work_items(
+        self,
+        pdf_path: Path,
+        job_dir: Path,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Directly extract structured work items from a PDF when the rule-based
+        parser returns no results or produces low-confidence output.
+
+        Returns a list of raw dicts matching EXTRACTION_SCHEMA["work_items"].
+        These are ready to be written to CSV via csv_export.write_*_from_llm_data().
+        """
+        if progress_callback:
+            progress_callback("llm_extracting_excerpt")
+        excerpt_path, page_count = extract_first_pages(
+            pdf_path,
+            job_dir / ANALYSIS_EXCERPT_PDF,
+            self.page_limit,
+        )
+
+        client = self._build_client()
+        if progress_callback:
+            progress_callback("llm_uploading_excerpt")
+        file_id = self._upload_pdf_excerpt(client, excerpt_path)
+
+        if progress_callback:
+            progress_callback("llm_requesting_analysis")
+
+        request_payload: dict[str, Any] = {
+            "model": self.model,
+            "reasoning": {"effort": self.reasoning_effort},
+            "background": self.background,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": build_extraction_prompt(page_count)},
+                        {"type": "input_file", "file_id": file_id},
+                    ],
+                }
+            ],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "fim_work_item_extraction",
+                    "schema": EXTRACTION_SCHEMA,
+                    "strict": True,
+                }
+            },
+        }
+        if self.temperature is not None:
+            request_payload["temperature"] = self.temperature
+
+        try:
+            response = client.responses.create(**request_payload)
+        except Exception as exc:
+            if self.temperature is None or not should_retry_without_temperature(exc):
+                raise
+            request_payload.pop("temperature", None)
+            response = client.responses.create(**request_payload)
+
+        if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
+            if progress_callback:
+                progress_callback("llm_waiting_for_result")
+            response = self._wait_for_response(client, response.id, progress_callback=progress_callback)
+
+        payload = json.loads(extract_response_text(response))
+        return payload.get("work_items", [])
+
 
 def extract_first_pages(pdf_path: Path, target_path: Path, page_limit: int) -> tuple[Path, int]:
     try:
@@ -541,3 +661,61 @@ def render_analysis_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- {risk}")
 
     return "\n".join(lines).strip() + "\n"
+
+
+# ── Self-adaptation helpers ──────────────────────────────────────────────────
+
+
+def compute_parse_confidence(work_items: list[WorkItem]) -> float:
+    """
+    Score how complete the rule-based parse result is (0.0 – 1.0).
+
+    Three equally-weighted criteria per WorkItem:
+      • has at least one CAS message
+      • has at least one cause
+      • has at least one search step
+
+    Returns the mean score across all work items (0.0 if none found).
+    """
+    if not work_items:
+        return 0.0
+    scores = [
+        (int(bool(w.cas_messages)) + int(bool(w.causes)) + int(bool(w.search_steps))) / 3.0
+        for w in work_items
+    ]
+    return sum(scores) / len(scores)
+
+
+def build_extraction_prompt(page_count: int) -> str:
+    """
+    Prompt for direct work-item extraction (used when the rule-based parser
+    returns no results or low-confidence output).
+    """
+    return textwrap.dedent(
+        f"""
+        Ты извлекаешь структурированные данные из PDF-документа РРЖ-95
+        (Руководство по поиску и устранению неисправностей, FIM).
+        Приложен фрагмент из первых {page_count} страниц.
+
+        Для каждой РАБОТЫ (начинается строкой «Работа XX-XX-XX-XXX-XXX»
+        или «РАБОТА XX-XX-XX-XXX-XXX») извлеки:
+
+        document_code   — код работы, формат DD-DD-DD-DDD-DDD
+        system_name     — название системы (строки перед «Работа ...»)
+        cas_messages    — аварийно-сигнальные сообщения из раздела «Признаки неисправности»
+        causes          — список возможных причин из раздела «Возможные причины»
+        preparatory_steps — шаги из разделов «Подготовительные работы» / «Подготовительная информация»
+        transitions     — все переходы из раздела «Поиск и устранение неисправности»:
+                           step_type  = «Поиск и устранение неисправности»
+                           current_step = текст текущего шага или проверки
+                           result      = результат / условие ветвления (например, «Да», «Нет», «Неисправность устранена»)
+                           next_step   = текст следующего шага или итоговое действие
+        resolution_confirmation_steps — шаги из «Подтверждение устранения неисправности»
+
+        Правила:
+        - Извлекай только то, что явно написано в документе; не придумывай.
+        - Если раздел отсутствует, оставь соответствующий список пустым.
+        - Все строки возвращай на том языке, на котором они написаны в документе.
+        - Верни только JSON по схеме, без пояснений.
+        """
+    ).strip()
