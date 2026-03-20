@@ -888,7 +888,17 @@ def repair_known_ocr_text(text: str) -> str:
 
 
 def normalize_spaces(text: str) -> str:
+    text = re.sub(r"\(cid:\d+\)", _cid_replace, text)
     return " ".join(text.replace("\xa0", " ").replace("\u2009", " ").split())
+
+
+def _cid_replace(m: re.Match) -> str:
+    cid = int(m.group(0)[5:-1])
+    if cid == 3:
+        return " "
+    if cid == 995:
+        return "-"
+    return ""
 
 
 def capitalize_first(text: str) -> str:
