@@ -66,9 +66,14 @@
         </div>
         {% endif %}
 
-        {% if false and dashboard.knowledge_preview %}
-        <div class="success-banner">✓ CSV-файл сформирован и загружен. Совместим с АвиаТехПром.Терминал.</div>
+        {% if dashboard.knowledge_preview %}
+        <div class="success-banner">✓ Превью правил готово для быстрого просмотра.</div>
+        <div class="section-subhead section-subhead--compact">
+          <h2>Превью правил</h2>
+          <p>Первые {{ dashboard.knowledge_preview|length }} правил показаны в компактном прокручиваемом окне.</p>
+        </div>
         <div class="data-card">
+          <div class="table-window table-window--preview">
           <table class="data-table rules-table">
             <thead>
               <tr>
@@ -83,18 +88,19 @@
               {% for row in dashboard.knowledge_preview %}
               <tr>
                 <td class="step-index">{{ row.step }}</td>
-                <td>{{ row.condition }}</td>
+                <td><div class="rules-table__text-window" title="{{ row.condition }}">{{ row.condition }}</div></td>
                 <td>
                   <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
                     {{ row.result }}
                   </span>
                 </td>
-                <td>{{ row.action }}</td>
-                <td>{{ row.reference }}</td>
+                <td><div class="rules-table__text-window rules-table__text-window--wide" title="{{ row.action }}">{{ row.action }}</div></td>
+                <td><div class="rules-table__text-window" title="{{ row.reference }}">{{ row.reference }}</div></td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
+          </div>
         </div>
         {% else %}
         <div class="empty-state">
@@ -105,7 +111,12 @@
 
         {% if dashboard.knowledge_rows %}
         <div class="success-banner">Готовая база знаний сохранена в SQLite и может редактироваться без повторного парсинга PDF.</div>
+        <div class="section-subhead section-subhead--compact">
+          <h2>Полный результат</h2>
+          <p>Длинный вывод помещен в отдельное окно с прокруткой, чтобы не растягивать всю страницу.</p>
+        </div>
         <div class="data-card" id="knowledge">
+          <div class="table-window table-window--result">
           <table class="data-table rules-table">
             <thead>
               <tr>
@@ -121,14 +132,14 @@
               {% for row in dashboard.knowledge_rows %}
               <tr>
                 <td class="step-index">{{ row.step }}</td>
-                <td>{{ row.condition }}</td>
+                <td><div class="rules-table__text-window" title="{{ row.condition }}">{{ row.condition }}</div></td>
                 <td>
                   <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
                     {{ row.result }}
                   </span>
                 </td>
-                <td>{{ row.action }}</td>
-                <td>{{ row.reference }}</td>
+                <td><div class="rules-table__text-window rules-table__text-window--wide" title="{{ row.action }}">{{ row.action }}</div></td>
+                <td><div class="rules-table__text-window" title="{{ row.reference }}">{{ row.reference }}</div></td>
                 <td>
                   {% if row.editable %}
                   <div class="rules-actions">
@@ -176,6 +187,7 @@
               {% endfor %}
             </tbody>
           </table>
+          </div>
         </div>
         {% endif %}
 

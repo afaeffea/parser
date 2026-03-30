@@ -17,22 +17,6 @@ DB_PATH = Path(os.getenv("AVIABZ_DB_PATH", str(DATA_DIR / "aviabz.sqlite3"))).re
 
 DEFAULT_TEMPLATES = [
     {
-        "code": "fim2010",
-        "name": "Таблица правил FIM 2010",
-        "type": "Детерминированный профиль",
-        "description": "Классический профиль извлечения разделов, причин, шагов и переходов.",
-        "fields": [
-            ("document_code", 1, True),
-            ("title", 2, True),
-            ("system_name", 3, True),
-            ("cas_messages", 4, True),
-            ("causes", 5, True),
-            ("preparatory_steps", 6, False),
-            ("search_steps", 7, True),
-            ("closing_steps", 8, False),
-        ],
-    },
-    {
         "code": "fim2022",
         "name": "Гибридный профиль FIM 2022",
         "type": "Табличные симптомы",
@@ -51,7 +35,7 @@ DEFAULT_TEMPLATES = [
     },
     {
         "code": "autoadapt",
-        "name": "Автоадаптация GPT-5.4",
+        "name": "Автоадаптация GPT-5.4 + reasoning",
         "type": "Reasoning + vision",
         "description": "Анализирует первые страницы PDF, строит профиль совместимости и план адаптации.",
         "fields": [
@@ -173,15 +157,21 @@ def init_storage() -> None:
 
 
 def ensure_default_templates(connection: sqlite3.Connection) -> None:
+    # Retire the legacy 2010 profile and keep only the supported defaults.
+    connection.execute("DELETE FROM templates WHERE code = 'fim2010'")
+
     for template in DEFAULT_TEMPLATES:
+        existing = connection.execute(
+            "SELECT id FROM templates WHERE code = ?",
+            (template["code"],),
+        ).fetchone()
+        if existing is not None:
+            continue
+
         connection.execute(
             """
             INSERT INTO templates(code, name, type, description)
             VALUES (:code, :name, :type, :description)
-            ON CONFLICT(code) DO UPDATE SET
-                name = excluded.name,
-                type = excluded.type,
-                description = excluded.description
             """,
             {
                 "code": template["code"],
@@ -194,7 +184,6 @@ def ensure_default_templates(connection: sqlite3.Connection) -> None:
             "SELECT id FROM templates WHERE code = ?",
             (template["code"],),
         ).fetchone()["id"]
-        connection.execute("DELETE FROM template_fields WHERE template_id = ?", (template_id,))
         connection.executemany(
             """
             INSERT INTO template_fields(template_id, field_name, field_order, is_required)
@@ -288,23 +277,188 @@ def update_document_record(job_id: str, **fields: Any) -> None:
         )
 
 
+def fetch_templates(
+    connection: sqlite3.Connection,
+    *,
+    code: str | None = None,
+) -> list[dict[str, Any]]:
+    sql = """
+        SELECT
+            t.id,
+            t.code,
+            t.name,
+            t.type,
+            t.description,
+            t.created_at
+        FROM templates t
+    """
+    params: tuple[Any, ...] = ()
+    if code is not None:
+        sql += " WHERE t.code = ?"
+        params = (code,)
+    sql += """
+        ORDER BY
+            CASE t.code
+                WHEN 'fim2022' THEN 0
+                WHEN 'autoadapt' THEN 1
+                ELSE 2
+            END,
+            t.id
+    """
+
+    template_rows = connection.execute(sql, params).fetchall()
+    if not template_rows:
+        return []
+
+    template_map: dict[int, dict[str, Any]] = {}
+    templates: list[dict[str, Any]] = []
+    for row in template_rows:
+        item = dict(row)
+        item["fields"] = []
+        item["fields_count"] = 0
+        template_map[item["id"]] = item
+        templates.append(item)
+
+    placeholders = ", ".join("?" for _ in template_map)
+    field_rows = connection.execute(
+        f"""
+        SELECT
+            template_id,
+            field_name,
+            field_order,
+            is_required
+        FROM template_fields
+        WHERE template_id IN ({placeholders})
+        ORDER BY template_id, field_order, id
+        """,
+        tuple(template_map),
+    ).fetchall()
+
+    for row in field_rows:
+        template = template_map.get(int(row["template_id"]))
+        if template is None:
+            continue
+        template["fields"].append(
+            {
+                "name": row["field_name"],
+                "order": int(row["field_order"]),
+                "required": bool(row["is_required"]),
+            }
+        )
+
+    for template in templates:
+        template["fields_count"] = len(template["fields"])
+
+    return templates
+
+
 def list_templates() -> list[dict[str, Any]]:
     with get_connection() as connection:
-        rows = connection.execute(
+        return fetch_templates(connection)
+
+
+def get_template(code: str) -> dict[str, Any] | None:
+    with get_connection() as connection:
+        templates = fetch_templates(connection, code=code)
+    return templates[0] if templates else None
+
+
+def count_templates() -> int:
+    with get_connection() as connection:
+        row = connection.execute("SELECT COUNT(*) AS total FROM templates").fetchone()
+    return int(row["total"]) if row else 0
+
+
+def normalize_template_field_names(field_names: list[str]) -> list[str]:
+    unique_names: list[str] = []
+    seen: set[str] = set()
+    for raw_name in field_names:
+        field_name = str(raw_name or "").strip()
+        if not field_name or field_name in seen:
+            continue
+        seen.add(field_name)
+        unique_names.append(field_name)
+    return unique_names
+
+
+def update_template(
+    code: str,
+    *,
+    name: str,
+    type: str,
+    description: str,
+    field_names: list[str] | None = None,
+) -> bool:
+    with get_connection() as connection:
+        template = connection.execute(
+            "SELECT id FROM templates WHERE code = ?",
+            (code,),
+        ).fetchone()
+        if template is None:
+            return False
+
+        cleaned_field_names = (
+            normalize_template_field_names(field_names)
+            if field_names is not None
+            else None
+        )
+        if field_names is not None and not cleaned_field_names:
+            return False
+
+        connection.execute(
             """
-            SELECT
-                t.code,
-                t.name,
-                t.type,
-                t.description,
-                COUNT(tf.id) AS fields_count
-            FROM templates t
-            LEFT JOIN template_fields tf ON tf.template_id = t.id
-            GROUP BY t.id
-            ORDER BY t.id
-            """
-        ).fetchall()
-    return [dict(row) for row in rows]
+            UPDATE templates
+            SET name = ?, type = ?, description = ?
+            WHERE code = ?
+            """,
+            (name, type, description, code),
+        )
+
+        if cleaned_field_names is not None:
+            existing_fields = connection.execute(
+                """
+                SELECT field_name, is_required
+                FROM template_fields
+                WHERE template_id = ?
+                ORDER BY field_order, id
+                """,
+                (template["id"],),
+            ).fetchall()
+            required_by_name = {
+                str(row["field_name"]): int(row["is_required"])
+                for row in existing_fields
+            }
+
+            connection.execute(
+                "DELETE FROM template_fields WHERE template_id = ?",
+                (template["id"],),
+            )
+            connection.executemany(
+                """
+                INSERT INTO template_fields(template_id, field_name, field_order, is_required)
+                VALUES (?, ?, ?, ?)
+                """,
+                [
+                    (
+                        template["id"],
+                        field_name,
+                        index,
+                        required_by_name.get(field_name, 1),
+                    )
+                    for index, field_name in enumerate(cleaned_field_names, start=1)
+                ],
+            )
+
+    return True
+
+
+def delete_template(code: str) -> bool:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM templates WHERE code = ?",
+            (code,),
+        )
+    return cursor.rowcount > 0
 
 
 def list_documents(limit: int | None = None) -> list[dict[str, Any]]:

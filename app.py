@@ -34,8 +34,11 @@ from fim_parser.llm_analysis import (
 from fim_parser import learned_patterns as _lp
 from fim_parser.parser import reload_patterns
 from fim_parser.storage import (
+    count_templates as count_persisted_templates,
     create_document_record,
+    delete_template as delete_persisted_template,
     delete_rule as delete_persisted_rule,
+    get_template as get_persisted_template,
     init_storage,
     list_documents as list_persisted_documents,
     list_processing_history,
@@ -43,6 +46,7 @@ from fim_parser.storage import (
     list_templates as list_persisted_templates,
     record_processing_history,
     replace_rules_for_job,
+    update_template as update_persisted_template,
     update_rule as update_persisted_rule,
     update_document_record,
 )
@@ -57,30 +61,6 @@ GENERATED_DIR.mkdir(exist_ok=True)
 JOB_META_NAME = "job_meta.json"
 NOT_FOUND_WORKS_MESSAGE = "Не удалось найти в PDF работы РУН/РПУН."
 ROLE_LABEL = "Специалист ИДСТУ СО РАН"
-
-TEMPLATE_CARDS = [
-    {
-        "id": "fim2010",
-        "title": "Таблица правил FIM 2010",
-        "kind": "Детерминированный профиль",
-        "fields": "8 полей",
-        "description": "Классический парсинг разделов, причин, шагов и переходов для версий семейства 2010 года.",
-    },
-    {
-        "id": "fim2022",
-        "title": "Гибридный профиль FIM 2022",
-        "kind": "Табличные симптомы",
-        "fields": "9 полей",
-        "description": "Учитывает табличные CAS, OCR-артефакты, вложенные ветвления и современный формат CSV-экспорта.",
-    },
-    {
-        "id": "autoadapt",
-        "title": "Автоадаптация GPT-5.4",
-        "kind": "Reasoning + vision",
-        "fields": "30 страниц",
-        "description": "Сравнивает новый PDF с текущей логикой парсера и предлагает профиль адаптации для новой версии.",
-    },
-]
 
 JOB_STAGES: dict[str, dict[str, Any]] = {
     "queued": {"label": "Задача создана", "progress": 2, "step": 0},
@@ -134,7 +114,19 @@ def parse_pdf():
         )
 
     pdf_bytes = uploaded.read()
-    template_code = (request.form.get("template_code") or "").strip() or "fim2010"
+    template_code, template_error = resolve_requested_template_code(request.form.get("template_code"))
+    if template_error:
+        if expects_json:
+            return jsonify({"error": template_error}), 400
+        return (
+            render_template(
+                "index.html",
+                error=template_error,
+                dashboard=build_dashboard_state(),
+                role_label=ROLE_LABEL,
+            ),
+            400,
+        )
     run_llm_analysis = request.form.get("enable_llm_analysis") == "on" or template_code == "autoadapt"
     uploaded_filename = sanitize_uploaded_filename(uploaded.filename)
 
@@ -229,6 +221,66 @@ def download(job_id: str, filename: str):
     if not file_path.exists():
         abort(404)
     return send_file(file_path, as_attachment=True, download_name=file_path.name)
+
+
+@app.post("/templates/<template_code>/update")
+def update_template(template_code: str):
+    name = str(request.form.get("name") or "").strip()
+    template_type = str(request.form.get("type") or "").strip()
+    description = str(request.form.get("description") or "").strip()
+    field_names = [
+        line.strip()
+        for line in str(request.form.get("fields_text") or "").splitlines()
+        if line.strip()
+    ]
+
+    if not name:
+        return jsonify({"error": "Укажите название шаблона."}), 400
+    if not template_type:
+        return jsonify({"error": "Укажите тип шаблона."}), 400
+    if not field_names:
+        return jsonify({"error": "Добавьте хотя бы одно поле шаблона."}), 400
+
+    updated = update_persisted_template(
+        template_code,
+        name=name,
+        type=template_type,
+        description=description,
+        field_names=field_names,
+    )
+    if not updated:
+        return jsonify({"error": "Шаблон не найден или не прошел валидацию."}), 404
+
+    template = get_persisted_template(template_code)
+    if template is None:
+        return jsonify({"error": "Не удалось загрузить обновленный шаблон."}), 500
+
+    return jsonify(
+        {
+            "message": "Шаблон обновлен.",
+            "template": build_template_card(template),
+        }
+    )
+
+
+@app.post("/templates/<template_code>/delete")
+def delete_template(template_code: str):
+    if get_persisted_template(template_code) is None:
+        return jsonify({"error": "Шаблон не найден."}), 404
+
+    if count_persisted_templates() <= 1:
+        return jsonify({"error": "Нужно оставить хотя бы один шаблон, потому что создание новых шаблонов отключено."}), 400
+
+    deleted = delete_persisted_template(template_code)
+    if not deleted:
+        return jsonify({"error": "Не удалось удалить шаблон."}), 500
+
+    return jsonify(
+        {
+            "message": "Шаблон удален.",
+            "deleted_code": template_code,
+        }
+    )
 
 
 @app.post("/knowledge/<job_id>/rules/<int:rule_id>/update")
@@ -566,7 +618,7 @@ def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any
     metadata["files"] = list_job_files(job_dir)
     save_job_metadata(job_dir, metadata)
     job_id = metadata.get("job_id")
-    template_code = str(metadata.get("template_code") or updates.get("template_code") or "fim2010")
+    template_code = str(metadata.get("template_code") or updates.get("template_code") or "fim2022")
     if job_id:
         update_document_record(
             str(job_id),
@@ -631,6 +683,19 @@ def wants_json_response() -> bool:
     return requested_with == "fetch" or "application/json" in accept
 
 
+def resolve_requested_template_code(raw_code: Any) -> tuple[str, str]:
+    templates = list_persisted_templates()
+    if not templates:
+        return "", "В системе нет доступных шаблонов извлечения."
+
+    selected_code = str(raw_code or "").strip()
+    available_codes = {str(template["code"]) for template in templates}
+    if selected_code and selected_code not in available_codes:
+        return "", "Выбранный шаблон больше недоступен. Обновите страницу и выберите шаблон заново."
+
+    return selected_code or str(templates[0]["code"]), ""
+
+
 def build_dashboard_state(selected_job_id: str | None = None) -> dict[str, Any]:
     sync_storage_from_generated()
     jobs = collect_dashboard_jobs()
@@ -681,7 +746,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
                 "template_label": row.get("template_name") or infer_template_label({"llm_analysis_enabled": row.get("llm_analysis_enabled")}, str(row.get("filename") or "")),
                 "date_label": format_timestamp_label(str(row.get("processed_at") or row.get("updated_at") or row.get("created_at") or "")),
                 "date_sort": parse_sort_timestamp(str(row.get("processed_at") or row.get("updated_at") or row.get("created_at") or "")),
-                "csv_label": "Экспортирован" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
+                "csv_label": "Экспортировать" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
                 "csv_tone": "info" if csv_name or zip_name or row.get("csv_exported") else "muted",
                 "result_url": url_for("result", job_id=job_id),
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
@@ -816,10 +881,10 @@ def normalize_rule_value(value: Any, *, fallback: str) -> str:
     return cleaned or fallback
 
 
-def build_template_cards() -> list[dict[str, str]]:
+def _legacy_build_template_cards() -> list[dict[str, str]]:
     templates = list_persisted_templates()
     if not templates:
-        return TEMPLATE_CARDS
+        return []
 
     return [
         {
@@ -864,7 +929,7 @@ def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
                 "template_label": infer_template_label(metadata, uploaded_filename),
                 "date_label": format_job_timestamp(metadata, job_dir),
                 "date_sort": build_sort_timestamp(metadata, job_dir),
-                "csv_label": "Экспортирован" if csv_name or zip_name else "Нет CSV",
+                "csv_label": "Экспортировать" if csv_name or zip_name else "Нет CSV",
                 "csv_tone": "info" if csv_name or zip_name else "muted",
                 "result_url": url_for("result", job_id=job_id),
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
@@ -901,7 +966,7 @@ def build_history_rows() -> list[dict[str, Any]]:
                 "template_label": row.get("template_name") or infer_template_label({}, str(row.get("filename") or "")),
                 "date_label": format_timestamp_label(str(row.get("processed_at") or "")),
                 "date_sort": parse_sort_timestamp(str(row.get("processed_at") or "")),
-                "csv_label": "Экспортирован" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
+                "csv_label": "Экспортировать" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",
                 "csv_tone": "info" if csv_name or zip_name or row.get("csv_exported") else "muted",
                 "result_url": url_for("result", job_id=job_id),
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
@@ -922,7 +987,7 @@ def infer_template_label(metadata: dict[str, Any], uploaded_filename: str) -> st
         return "Автоадаптация GPT-5.4"
     if metadata.get("template_code") == "fim2022" or "2022" in uploaded_filename.lower():
         return "Гибридный профиль FIM 2022"
-    return "Таблица правил FIM 2010"
+    return "Гибридный профиль FIM 2022"
 
 
 def infer_template_code(metadata: dict[str, Any], uploaded_filename: str) -> str:
@@ -933,7 +998,7 @@ def infer_template_code(metadata: dict[str, Any], uploaded_filename: str) -> str
         return "autoadapt"
     if "2022" in uploaded_filename.lower():
         return "fim2022"
-    return "fim2010"
+    return "fim2022"
 
 
 def humanize_status(status: str) -> tuple[str, str]:
@@ -1195,6 +1260,29 @@ def first_matching(files: list[str], predicate: Callable[[str], bool]) -> str:
 
 def iso_timestamp() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def build_template_cards() -> list[dict[str, Any]]:
+    return [build_template_card(template) for template in list_persisted_templates()]
+
+
+def build_template_card(template: dict[str, Any]) -> dict[str, Any]:
+    field_names = [
+        str(field.get("name") or "").strip()
+        for field in template.get("fields", [])
+        if str(field.get("name") or "").strip()
+    ]
+    fields_count = int(template.get("fields_count") or len(field_names))
+    return {
+        "id": str(template["code"]),
+        "code": str(template["code"]),
+        "title": str(template["name"]),
+        "kind": str(template["type"]),
+        "fields": f"{fields_count} полей",
+        "fields_count": fields_count,
+        "description": str(template.get("description") or ""),
+        "field_names": field_names,
+    }
 
 
 if __name__ == "__main__":
