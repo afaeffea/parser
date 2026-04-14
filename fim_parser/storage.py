@@ -18,9 +18,13 @@ DB_PATH = Path(os.getenv("AVIABZ_DB_PATH", str(DATA_DIR / "aviabz.sqlite3"))).re
 DEFAULT_TEMPLATES = [
     {
         "code": "fim2022",
-        "name": "Гибридный профиль FIM 2022",
+        "name": "Стандартный профиль FIM 2022",
         "type": "Табличные симптомы",
-        "description": "Профиль для табличных CAS, OCR-артефактов и современного формата CSV.",
+        "description": (
+            "Основной профиль извлечения. При включённой LLM-адаптации система сначала "
+            "применяет этот профиль, а затем автоматически исправляет расхождения через "
+            "GPT-5.4 и обновляет профиль для следующих документов."
+        ),
         "fields": [
             ("document_code", 1, True),
             ("title", 2, True),
@@ -31,20 +35,6 @@ DEFAULT_TEMPLATES = [
             ("fault_short_name", 7, False),
             ("causes", 8, True),
             ("search_steps", 9, True),
-        ],
-    },
-    {
-        "code": "autoadapt",
-        "name": "Автоадаптация GPT-5.4 + reasoning",
-        "type": "Reasoning + vision",
-        "description": "Анализирует первые страницы PDF, строит профиль совместимости и план адаптации.",
-        "fields": [
-            ("source_pdf", 1, True),
-            ("analysis_excerpt", 2, True),
-            ("compatibility_assessment", 3, True),
-            ("rewrite_tasks", 4, True),
-            ("extraction_blueprint", 5, True),
-            ("migration_plan", 6, False),
         ],
     },
 ]
@@ -157,8 +147,16 @@ def init_storage() -> None:
 
 
 def ensure_default_templates(connection: sqlite3.Connection) -> None:
-    # Retire the legacy 2010 profile and keep only the supported defaults.
-    connection.execute("DELETE FROM templates WHERE code = 'fim2010'")
+    # Retire legacy profiles, keep only fim2022 as the single standard.
+    connection.execute("DELETE FROM templates WHERE code IN ('fim2010', 'autoadapt')")
+
+    # Keep fim2022 name/description in sync with DEFAULT_TEMPLATES.
+    fim2022 = next((t for t in DEFAULT_TEMPLATES if t["code"] == "fim2022"), None)
+    if fim2022:
+        connection.execute(
+            "UPDATE templates SET name = :name, description = :description WHERE code = 'fim2022'",
+            {"name": fim2022["name"], "description": fim2022["description"]},
+        )
 
     for template in DEFAULT_TEMPLATES:
         existing = connection.execute(

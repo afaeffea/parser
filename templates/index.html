@@ -59,7 +59,10 @@
                   </div>
                 </td>
                 <td>{{ item.date_label }}</td>
-                <td><span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span></td>
+                <td>
+                  <span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span>
+                  {% if item.profile_updated %}<span class="badge badge--purple" title="LLM обновил профиль FIM 2022">⚡ обновлён</span>{% endif %}
+                </td>
                 <td>{{ item.rules }}</td>
                 <td>
                   {% if item.parse_confidence is not none %}
@@ -164,6 +167,8 @@
           class="upload-form"
           id="parse-form"
         >
+          <input type="hidden" name="template_code" value="fim2022" />
+
           <div class="extract-grid">
             <div class="form-card">
               <label class="field-label" for="pdf_file">Документ</label>
@@ -181,25 +186,28 @@
               />
             </div>
 
-            <div class="form-card">
-              <label class="field-label" for="template_mode">Шаблон извлечения</label>
-              <select id="template_mode" name="template_code" class="picker-select" data-template-select {% if not dashboard.templates %}disabled{% endif %}>
-                {% for template in dashboard.templates %}
-                <option value="{{ template.code }}" {% if template.code == 'fim2022' %}selected{% endif %}>{{ template.title }}</option>
-                {% else %}
-                <option value="" selected>Нет доступных шаблонов</option>
-                {% endfor %}
-              </select>
+            <div class="form-card llm-toggle-card">
+              <span class="field-label">LLM-адаптация</span>
+              <label class="llm-toggle" for="llm_toggle">
+                <input type="checkbox" id="llm_toggle" class="llm-toggle__input" data-llm-checkbox />
+                <span class="llm-toggle__track">
+                  <span class="llm-toggle__thumb"></span>
+                </span>
+                <span class="llm-toggle__label" data-llm-label>Выключена</span>
+              </label>
+              <p class="llm-toggle__desc" data-llm-desc>
+                При включении GPT-5.4 проверит документ на расхождения со стандартным профилем FIM 2022 и обновит его автоматически.
+              </p>
               <input type="hidden" name="enable_llm_analysis" value="" data-llm-flag />
             </div>
           </div>
 
           <div class="extract-actions">
-            <button type="submit" class="button button--dark button--large" {% if not dashboard.templates %}disabled{% endif %}>▶ Запустить извлечение</button>
+            <button type="submit" class="button button--dark button--large">▶ Запустить извлечение</button>
             <div class="extract-hint">
-              <span class="hint-chip">GPT-5.4 + reasoning</span>
+              <span class="hint-chip">Стандарт FIM 2022</span>
               <span class="hint-chip" data-aircraft-chip>Авто-детекция главы</span>
-              <span class="hint-chip" data-confidence-chip hidden></span>
+              <span class="hint-chip hint-chip--llm is-hidden" data-llm-chip hidden>GPT-5.4 + reasoning</span>
             </div>
           </div>
 
@@ -469,8 +477,10 @@
         const fileInput = document.querySelector("[data-file-input]");
         const selectedFileNodes = Array.from(document.querySelectorAll("[data-selected-file]"));
         const manualFilenameInput = document.querySelector("[data-manual-filename]");
-        const templateSelect = document.querySelector("[data-template-select]");
+        const llmCheckbox = document.querySelector("[data-llm-checkbox]");
         const llmFlag = document.querySelector("[data-llm-flag]");
+        const llmLabel = document.querySelector("[data-llm-label]");
+        const llmChip = document.querySelector("[data-llm-chip]");
 
         if (!form || !submitButton || !window.fetch || !fileInput) {
           return;
@@ -488,8 +498,11 @@
           window.history.replaceState(null, "", `#${viewName}`);
         }
 
-        function syncTemplateMode() {
-          llmFlag.value = templateSelect?.value === "autoadapt" ? "on" : "";
+        function syncLlmToggle() {
+          const on = llmCheckbox?.checked;
+          if (llmFlag) llmFlag.value = on ? "on" : "";
+          if (llmLabel) llmLabel.textContent = on ? "Включена" : "Выключена";
+          if (llmChip) { llmChip.hidden = !on; llmChip.classList.toggle("is-hidden", !on); }
         }
 
         function syncSelectedFile() {
@@ -647,13 +660,13 @@
           activateView("extraction");
         });
 
-        templateSelect?.addEventListener("change", syncTemplateMode);
+        llmCheckbox?.addEventListener("change", syncLlmToggle);
 
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
           clearError();
           stopPolling();
-          syncTemplateMode();
+          syncLlmToggle();
           syncSelectedFile();
 
           if (!fileInput.files?.length) {
@@ -691,7 +704,7 @@
           }
         });
 
-        syncTemplateMode();
+        syncLlmToggle();
         syncSelectedFile();
 
         const initialView = window.location.hash ? window.location.hash.slice(1) : "documents";

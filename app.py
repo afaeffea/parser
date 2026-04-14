@@ -129,7 +129,7 @@ def parse_pdf():
             ),
             400,
         )
-    run_llm_analysis = request.form.get("enable_llm_analysis") == "on" or template_code == "autoadapt"
+    run_llm_analysis = request.form.get("enable_llm_analysis") == "on"
     uploaded_filename = sanitize_uploaded_filename(uploaded.filename)
 
     job_id, job_dir, pdf_path = create_job(
@@ -340,6 +340,7 @@ def process_job(
     exman_rows = 0
     op_rows = 0
     work_items = []
+    profile_updated = False
 
     update_job_metadata(job_dir, **stage_fields("parsing_pdf"))
     update_document_record(job_id, status="running")
@@ -425,6 +426,7 @@ def process_job(
                     blueprint = report.get("extraction_blueprint", {})
                     if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
                         reload_patterns()
+                        profile_updated = True
                 except Exception as exc:
                     analysis_error = str(exc)
             else:
@@ -444,6 +446,7 @@ def process_job(
                     blueprint = report.get("extraction_blueprint", {})
                     if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
                         reload_patterns()
+                        profile_updated = True
                 except Exception as exc:
                     analysis_error = str(exc)
 
@@ -487,6 +490,7 @@ def process_job(
             "parse_success": bool(work_items) or bool(llm_items),
             "parse_confidence": round(parse_confidence, 3),
             "llm_extraction_used": bool(llm_items),
+            "profile_updated": profile_updated,
             "parse_error": parse_error,
             "llm_analysis_enabled": run_llm_analysis,
             "analysis_error": analysis_error,
@@ -787,6 +791,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
                 if (zip_name or csv_name)
                 else "",
                 "parse_confidence": meta.get("parse_confidence"),
+                "profile_updated": bool(meta.get("profile_updated")),
             }
         )
 
@@ -971,6 +976,7 @@ def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
                 if (zip_name or csv_name)
                 else "",
                 "parse_confidence": metadata.get("parse_confidence"),
+                "profile_updated": bool(metadata.get("profile_updated")),
             }
         )
 
