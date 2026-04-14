@@ -225,6 +225,71 @@ def download(job_id: str, filename: str):
     return send_file(file_path, as_attachment=True, download_name=file_path.name)
 
 
+@app.get("/editor/<job_id>/<file_type>")
+def csv_editor_data(job_id: str, file_type: str):
+    """Return CSV content as JSON {filename, headers, rows} for the in-browser editor."""
+    if file_type not in ("op", "exman"):
+        abort(400)
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        abort(404)
+
+    files = list_job_files(job_dir)
+    if file_type == "op":
+        csv_name = first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
+    else:
+        csv_name = first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+
+    if not csv_name:
+        return jsonify({"filename": None, "headers": [], "rows": []})
+
+    csv_path = job_dir / csv_name
+    try:
+        with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.reader(fh, delimiter=";"))
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+    headers = rows[0] if rows else []
+    data_rows = rows[1:] if len(rows) > 1 else []
+    return jsonify({"filename": csv_name, "headers": headers, "rows": data_rows})
+
+
+@app.post("/editor/<job_id>/<file_type>")
+def csv_editor_save(job_id: str, file_type: str):
+    """Persist edited CSV rows back to disk."""
+    if file_type not in ("op", "exman"):
+        abort(400)
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        abort(404)
+
+    payload = request.get_json(silent=True)
+    if not payload or "headers" not in payload or "rows" not in payload:
+        return jsonify({"error": "Неверный формат данных."}), 400
+
+    files = list_job_files(job_dir)
+    if file_type == "op":
+        csv_name = first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
+    else:
+        csv_name = first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+
+    if not csv_name:
+        return jsonify({"error": "CSV-файл не найден."}), 404
+
+    csv_path = job_dir / csv_name
+    try:
+        with csv_path.open("w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.writer(fh, delimiter=";")
+            writer.writerow(payload["headers"])
+            for row in payload["rows"]:
+                writer.writerow(row)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+    return jsonify({"ok": True, "rows_saved": len(payload["rows"])})
+
+
 @app.post("/templates/<template_code>/update")
 def update_template(template_code: str):
     name = str(request.form.get("name") or "").strip()

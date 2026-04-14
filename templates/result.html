@@ -191,6 +191,30 @@
         </div>
         {% endif %}
 
+        <!-- ── CSV Editor ──────────────────────────────────────────────── -->
+        <div class="section-subhead section-subhead--compact" style="margin-top:2rem">
+          <h2>Редактор CSV</h2>
+          <p>Правьте данные прямо в браузере — изменения сохраняются в файл на сервере.</p>
+        </div>
+
+        <div class="sheet-tabs">
+          <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
+          <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
+        </div>
+
+        <div id="sheet-editor">
+          <div class="sheet-toolbar">
+            <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
+            <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые изменения</span>
+            <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
+            <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
+            <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
+          </div>
+          <div class="sheet-wrap" id="sheet-wrap">
+            <div class="sheet-empty" id="sheet-empty">Нет данных</div>
+          </div>
+        </div>
+
         <div class="downloads-block">
           <div class="section-subhead">
             <h2>Файлы результата</h2>
@@ -249,6 +273,252 @@
         </div>
       </section>
     </main>
+
+    <!-- Toast helper (same pattern as index.html) -->
+    <script>
+      window.showToast = function(message, tone = "info", duration = 4000) {
+        let container = document.getElementById("toast-container");
+        if (!container) {
+          container = document.createElement("div");
+          container.id = "toast-container";
+          container.className = "toast-container";
+          document.body.appendChild(container);
+        }
+        const toast = document.createElement("div");
+        toast.className = `toast toast--${tone}`;
+        toast.innerHTML = `<span style="flex:1">${message}</span><button class="toast__close" aria-label="Закрыть">✕</button>`;
+        container.appendChild(toast);
+        const dismiss = () => {
+          toast.classList.add("toast--fade-out");
+          toast.addEventListener("animationend", () => toast.remove(), { once: true });
+        };
+        toast.querySelector(".toast__close").addEventListener("click", dismiss);
+        if (duration > 0) setTimeout(dismiss, duration);
+      };
+    </script>
+
+    <!-- CSV Spreadsheet Editor -->
+    <script>
+      (() => {
+        const JOB_ID = {{ job_id | tojson }};
+        const tabs      = Array.from(document.querySelectorAll("[data-sheet-tab]"));
+        const wrap      = document.getElementById("sheet-wrap");
+        const fileLabel = document.getElementById("sheet-filename");
+        const dirtyBadge= document.getElementById("sheet-dirty-badge");
+        const saveBtn   = document.getElementById("sheet-save");
+        const addRowBtn = document.getElementById("sheet-add-row");
+        const delRowBtn = document.getElementById("sheet-del-row");
+
+        let currentType    = "op";
+        let currentHeaders = [];
+        let originalData   = [];   // snapshot for dirty detection
+        let selectedRow    = -1;   // 0-based data row index
+
+        // ── Dirty tracking ───────────────────────────────────────────────
+        function markDirty(cell) {
+          cell.classList.add("is-dirty");
+          dirtyBadge.hidden = false;
+          dirtyBadge.classList.remove("is-hidden");
+        }
+
+        function clearDirty() {
+          dirtyBadge.hidden = true;
+          dirtyBadge.classList.add("is-hidden");
+          document.querySelectorAll(".sheet-cell.is-dirty").forEach(c => c.classList.remove("is-dirty"));
+        }
+
+        // ── Collect current grid data ─────────────────────────────────────
+        function collectRows() {
+          const tbody = wrap.querySelector("tbody");
+          if (!tbody) return [];
+          return Array.from(tbody.querySelectorAll("tr")).map(tr =>
+            Array.from(tr.querySelectorAll(".sheet-cell")).map(c => c.textContent)
+          );
+        }
+
+        // ── Render table ─────────────────────────────────────────────────
+        function renderTable(headers, rows) {
+          currentHeaders = headers;
+          originalData   = rows.map(r => [...r]);
+
+          const table = document.createElement("table");
+          table.className = "sheet-table";
+
+          // Header
+          const thead = document.createElement("thead");
+          const htr   = document.createElement("tr");
+          const rnTh  = document.createElement("th");
+          rnTh.textContent = "#";
+          htr.appendChild(rnTh);
+          headers.forEach(h => {
+            const th = document.createElement("th");
+            th.textContent = h;
+            htr.appendChild(th);
+          });
+          thead.appendChild(htr);
+          table.appendChild(thead);
+
+          // Body
+          const tbody = document.createElement("tbody");
+          rows.forEach((row, ri) => {
+            tbody.appendChild(buildRow(ri, row, headers.length));
+          });
+          table.appendChild(tbody);
+
+          wrap.innerHTML = "";
+          wrap.appendChild(table);
+          clearDirty();
+          selectedRow = -1;
+        }
+
+        function buildRow(ri, row, colCount) {
+          const tr = document.createElement("tr");
+          tr.dataset.rowIndex = ri;
+
+          // Row number cell
+          const rn = document.createElement("td");
+          rn.className = "sheet-rownum";
+          rn.textContent = ri + 1;
+          rn.addEventListener("click", () => selectRow(ri));
+          tr.appendChild(rn);
+
+          // Data cells
+          for (let ci = 0; ci < colCount; ci++) {
+            const td = document.createElement("td");
+            const div = document.createElement("div");
+            div.className = "sheet-cell";
+            div.contentEditable = "true";
+            div.textContent = (row[ci] ?? "");
+            div.dataset.row = ri;
+            div.dataset.col = ci;
+            div.addEventListener("input", () => {
+              const orig = originalData[ri]?.[ci] ?? "";
+              div.classList.toggle("is-dirty", div.textContent !== orig);
+              const anyDirty = !!wrap.querySelector(".sheet-cell.is-dirty");
+              dirtyBadge.hidden = !anyDirty;
+              dirtyBadge.classList.toggle("is-hidden", !anyDirty);
+            });
+            // Keyboard navigation
+            div.addEventListener("keydown", e => {
+              if (e.key === "Tab") {
+                e.preventDefault();
+                const next = wrap.querySelector(`[data-row="${ri}"][data-col="${ci + 1}"]`)
+                          || wrap.querySelector(`[data-row="${ri + 1}"][data-col="0"]`);
+                next?.focus();
+              } else if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                const next = wrap.querySelector(`[data-row="${ri + 1}"][data-col="${ci}"]`);
+                next?.focus();
+              } else if (e.key === "Escape") {
+                div.textContent = originalData[ri]?.[ci] ?? "";
+                div.classList.remove("is-dirty");
+              }
+            });
+            td.appendChild(div);
+            tr.appendChild(td);
+          }
+          return tr;
+        }
+
+        function selectRow(ri) {
+          wrap.querySelectorAll(".sheet-row--selected").forEach(r => r.classList.remove("sheet-row--selected"));
+          const tr = wrap.querySelector(`tr[data-row-index="${ri}"]`);
+          if (tr) { tr.classList.add("sheet-row--selected"); selectedRow = ri; }
+        }
+
+        // ── Load from server ─────────────────────────────────────────────
+        async function loadSheet(type) {
+          fileLabel.textContent = "Загрузка…";
+          wrap.innerHTML = "";
+          try {
+            const res  = await fetch(`/editor/${JOB_ID}/${type}`, { headers: { "Accept": "application/json" } });
+            const data = await res.json();
+            if (data.error) throw new Error(data.error);
+            if (!data.headers.length) {
+              wrap.innerHTML = `<div class="sheet-empty">CSV-файл пуст или не найден.</div>`;
+              fileLabel.textContent = "Нет файла";
+              return;
+            }
+            fileLabel.textContent = data.filename ?? type.toUpperCase();
+            renderTable(data.headers, data.rows);
+          } catch (err) {
+            wrap.innerHTML = `<div class="sheet-empty">Ошибка загрузки: ${err.message}</div>`;
+            fileLabel.textContent = "Ошибка";
+          }
+        }
+
+        // ── Save to server ───────────────────────────────────────────────
+        saveBtn.addEventListener("click", async () => {
+          saveBtn.disabled = true;
+          saveBtn.textContent = "Сохраняем…";
+          try {
+            const rows = collectRows();
+            const res  = await fetch(`/editor/${JOB_ID}/${currentType}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Accept": "application/json" },
+              body: JSON.stringify({ headers: currentHeaders, rows }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.error) throw new Error(data.error || "Ошибка сохранения");
+            originalData = rows.map(r => [...r]);
+            clearDirty();
+            window.showToast?.(`Сохранено: ${data.rows_saved} строк — ${fileLabel.textContent}`, "success");
+          } catch (err) {
+            window.showToast?.(`Ошибка: ${err.message}`, "error");
+          } finally {
+            saveBtn.disabled = false;
+            saveBtn.textContent = "💾 Сохранить";
+          }
+        });
+
+        // ── Add row ──────────────────────────────────────────────────────
+        addRowBtn.addEventListener("click", () => {
+          const tbody = wrap.querySelector("tbody");
+          if (!tbody) return;
+          const ri = tbody.rows.length;
+          const emptyRow = new Array(currentHeaders.length).fill("");
+          originalData.push(emptyRow);
+          const tr = buildRow(ri, emptyRow, currentHeaders.length);
+          tbody.appendChild(tr);
+          tr.querySelector(".sheet-cell")?.focus();
+          markDirty(tr.querySelector(".sheet-cell"));
+          tr.querySelector(".sheet-rownum").textContent = ri + 1;
+        });
+
+        // ── Delete selected row ──────────────────────────────────────────
+        delRowBtn.addEventListener("click", () => {
+          if (selectedRow < 0) { window.showToast?.("Выберите строку (кликните на номер строки)", "info"); return; }
+          const tbody = wrap.querySelector("tbody");
+          if (!tbody) return;
+          const tr = tbody.querySelector(`tr[data-row-index="${selectedRow}"]`);
+          if (tr) { tr.remove(); originalData.splice(selectedRow, 1); }
+          // Renumber remaining rows
+          Array.from(tbody.rows).forEach((row, i) => {
+            row.dataset.rowIndex = i;
+            const rn = row.querySelector(".sheet-rownum");
+            if (rn) rn.textContent = i + 1;
+            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
+          });
+          selectedRow = -1;
+          dirtyBadge.hidden = false;
+          dirtyBadge.classList.remove("is-hidden");
+        });
+
+        // ── Tab switching ─────────────────────────────────────────────────
+        tabs.forEach(tab => {
+          tab.addEventListener("click", () => {
+            if (tab.dataset.sheetTab === currentType) return;
+            tabs.forEach(t => t.classList.remove("is-active"));
+            tab.classList.add("is-active");
+            currentType = tab.dataset.sheetTab;
+            loadSheet(currentType);
+          });
+        });
+
+        // Initial load
+        loadSheet(currentType);
+      })();
+    </script>
 
     <script>
       (() => {
