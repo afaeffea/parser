@@ -12,7 +12,7 @@
         <span class="topbar__logo">БЗ</span>
         <div>
           <p class="topbar__title">АвиаБЗ — Система формирования баз знаний</p>
-          <p class="topbar__subtitle">RRJ-95 / FIM parser</p>
+          <p class="topbar__subtitle">Самоадаптирующийся парсер РПУН · GPT-5.4</p>
         </div>
       </div>
 
@@ -45,6 +45,7 @@
                 <th>Дата загрузки</th>
                 <th>Статус</th>
                 <th>Правил</th>
+                <th>Уверенность</th>
                 <th>Действия</th>
               </tr>
             </thead>
@@ -60,6 +61,20 @@
                 <td>{{ item.date_label }}</td>
                 <td><span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span></td>
                 <td>{{ item.rules }}</td>
+                <td>
+                  {% if item.parse_confidence is not none %}
+                    {% set pct = (item.parse_confidence * 100) | round | int %}
+                    {% set tone = 'success' if pct >= 80 else ('warning' if pct >= 40 else 'danger') %}
+                    <div class="confidence-cell">
+                      <div class="confidence-bar">
+                        <div class="confidence-bar__fill confidence-bar__fill--{{ tone }}" style="width:{{ pct }}%"></div>
+                      </div>
+                      <span class="confidence-label confidence-label--{{ tone }}">{{ pct }}%</span>
+                    </div>
+                  {% else %}
+                    <span class="badge badge--muted">—</span>
+                  {% endif %}
+                </td>
                 <td>
                   <a class="button button--blue button--small" href="{{ item.result_url }}">Открыть</a>
                 </td>
@@ -108,9 +123,14 @@
           {% for template in dashboard.templates %}
           <article class="template-card" data-template-card="{{ template.code }}">
             <div class="template-card__head">
-              <div>
-                <h2 data-template-title>{{ template.title }}</h2>
-                <p data-template-kind>{{ template.kind }}</p>
+              <div style="display:flex;align-items:flex-start;gap:0.75rem">
+                <span class="template-card__icon">
+                  {%- if template.code == 'autoadapt' -%}⚡{%- else -%}⚙{%- endif -%}
+                </span>
+                <div>
+                  <h2 data-template-title>{{ template.title }}</h2>
+                  <p data-template-kind>{{ template.kind }}</p>
+                </div>
               </div>
               <span class="pill" data-template-fields>{{ template.fields }}</span>
             </div>
@@ -165,7 +185,7 @@
               <label class="field-label" for="template_mode">Шаблон извлечения</label>
               <select id="template_mode" name="template_code" class="picker-select" data-template-select {% if not dashboard.templates %}disabled{% endif %}>
                 {% for template in dashboard.templates %}
-                <option value="{{ template.code }}">{{ template.title }}</option>
+                <option value="{{ template.code }}" {% if template.code == 'fim2022' %}selected{% endif %}>{{ template.title }}</option>
                 {% else %}
                 <option value="" selected>Нет доступных шаблонов</option>
                 {% endfor %}
@@ -178,8 +198,8 @@
             <button type="submit" class="button button--dark button--large" {% if not dashboard.templates %}disabled{% endif %}>▶ Запустить извлечение</button>
             <div class="extract-hint">
               <span class="hint-chip">GPT-5.4 + reasoning</span>
-              <span class="hint-chip">Первые 30 страниц PDF</span>
-              <span class="hint-chip">Температура 0.1</span>
+              <span class="hint-chip" data-aircraft-chip>Авто-детекция главы</span>
+              <span class="hint-chip" data-confidence-chip hidden></span>
             </div>
           </div>
 
@@ -334,6 +354,8 @@
       </section>
     </main>
 
+    <div class="toast-container" id="toast-container"></div>
+
     <script id="template-catalog" type="application/json">{{ dashboard.templates|tojson }}</script>
 
     <div class="modal is-hidden" data-template-modal hidden>
@@ -410,6 +432,24 @@
     </div>
 
     <script>
+      // ── Toast helper (global) ────────────────────────────────────────────
+      window.showToast = function(message, tone = "info", duration = 4500) {
+        const container = document.getElementById("toast-container");
+        if (!container) return;
+        const toast = document.createElement("div");
+        toast.className = `toast toast--${tone}`;
+        toast.innerHTML = `<span style="flex:1">${message}</span><button class="toast__close" aria-label="Закрыть">✕</button>`;
+        container.appendChild(toast);
+        const dismiss = () => {
+          toast.classList.add("toast--fade-out");
+          toast.addEventListener("animationend", () => toast.remove(), { once: true });
+        };
+        toast.querySelector(".toast__close").addEventListener("click", dismiss);
+        if (duration > 0) setTimeout(dismiss, duration);
+      };
+    </script>
+
+    <script>
       (() => {
         const navButtons = Array.from(document.querySelectorAll("[data-nav-target]"));
         const views = Array.from(document.querySelectorAll("[data-view]"));
@@ -470,12 +510,12 @@
         }
 
         function setError(message) {
-          if (!errorNode) {
-            return;
+          if (errorNode) {
+            errorNode.textContent = message;
+            errorNode.hidden = false;
+            errorNode.classList.remove("is-hidden");
           }
-          errorNode.textContent = message;
-          errorNode.hidden = false;
-          errorNode.classList.remove("is-hidden");
+          window.showToast?.(message, "error");
         }
 
         function clearError() {
@@ -552,6 +592,7 @@
             if (payload.status === "completed") {
               stopPolling();
               paintProgress(100, payload.stage_label || "Результаты готовы", payload.progress_step ?? 4);
+              window.showToast?.("Документ обработан — переход к результатам…", "success", 3000);
               window.setTimeout(() => {
                 window.location.assign(payload.result_url || fallbackResultUrl);
               }, 220);
@@ -696,6 +737,7 @@
           feedbackNode.hidden = false;
           feedbackNode.classList.remove("is-hidden", "inline-feedback--success", "inline-feedback--error");
           feedbackNode.classList.add(tone === "error" ? "inline-feedback--error" : "inline-feedback--success");
+          window.showToast?.(message, tone === "error" ? "error" : "success");
         }
 
         function clearFeedback() {

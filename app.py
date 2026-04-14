@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import queue
 import threading
 import uuid
 import zipfile
@@ -29,6 +30,7 @@ from fim_parser.llm_analysis import (
     ParserAdaptationAnalyzer,
     build_local_parse_summary,
     compute_parse_confidence,
+    detect_aircraft_type,
     write_analysis_artifacts,
 )
 from fim_parser import learned_patterns as _lp
@@ -388,6 +390,9 @@ def process_job(
 
     llm_items: list[dict] = []
 
+    # Detect aircraft type once (fast scan, no API call).
+    aircraft_type = detect_aircraft_type(pdf_path) if run_llm_analysis else ""
+
     try:
         if work_items and not llm_extraction_needed:
             update_job_metadata(job_dir, **stage_fields("writing_csv"))
@@ -396,40 +401,50 @@ def process_job(
 
         if run_llm_analysis:
             analyzer = ParserAdaptationAnalyzer()
+            local_summary = build_local_parse_summary(pdf_path.name, work_items, parse_error or None)
+            cb = lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key))
 
-            # ── LLM direct extraction (low-confidence or zero results) ──────
             if llm_extraction_needed:
+                # ── Single unified call: analysis + extraction ───────────────
                 try:
-                    llm_items = analyzer.extract_work_items(
+                    report, llm_items = analyzer.analyze_and_extract(
                         pdf_path=pdf_path,
                         job_dir=job_dir,
-                        progress_callback=lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key)),
+                        local_parse_summary=local_summary,
+                        aircraft_type=aircraft_type,
+                        progress_callback=cb,
                     )
                     if llm_items:
                         update_job_metadata(job_dir, **stage_fields("writing_csv"))
                         exman_rows = write_exman_csv_from_llm_data(llm_items, exman_path)
                         op_rows = write_op_csv_from_llm_data(llm_items, op_path)
+                    write_analysis_artifacts(job_dir, report)
+                    analysis_summary = report.get("summary", "")
+                    analysis_compatibility = report.get("compatibility_assessment", "")
+                    analysis_task_count = len(report.get("rewrite_tasks", []))
+                    blueprint = report.get("extraction_blueprint", {})
+                    if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
+                        reload_patterns()
                 except Exception as exc:
                     analysis_error = str(exc)
-
-            # ── LLM structural analysis (always runs when LLM is enabled) ───
-            try:
-                report = analyzer.analyze_pdf(
-                    pdf_path=pdf_path,
-                    job_dir=job_dir,
-                    local_parse_summary=build_local_parse_summary(pdf_path.name, work_items, parse_error or None),
-                    progress_callback=lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key)),
-                )
-                write_analysis_artifacts(job_dir, report)
-                analysis_summary = report.get("summary", "")
-                analysis_compatibility = report.get("compatibility_assessment", "")
-                analysis_task_count = len(report.get("rewrite_tasks", []))
-                # Persist any new patterns the LLM discovered
-                blueprint = report.get("extraction_blueprint", {})
-                if _lp.update_from_blueprint(blueprint, current_section_keys=set()):
-                    reload_patterns()
-            except Exception as exc:
-                if not analysis_error:
+            else:
+                # ── Analysis only (confidence is fine, extraction not needed) ─
+                try:
+                    report = analyzer.analyze_pdf(
+                        pdf_path=pdf_path,
+                        job_dir=job_dir,
+                        local_parse_summary=local_summary,
+                        aircraft_type=aircraft_type,
+                        progress_callback=cb,
+                    )
+                    write_analysis_artifacts(job_dir, report)
+                    analysis_summary = report.get("summary", "")
+                    analysis_compatibility = report.get("compatibility_assessment", "")
+                    analysis_task_count = len(report.get("rewrite_tasks", []))
+                    blueprint = report.get("extraction_blueprint", {})
+                    if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
+                        reload_patterns()
+                except Exception as exc:
                     analysis_error = str(exc)
 
         if not work_items and not llm_items and analysis_error:
@@ -506,6 +521,42 @@ def process_job(
     return metadata
 
 
+# ── Background job queue ─────────────────────────────────────────────────────
+# A single worker thread drains the queue sequentially, which prevents
+# concurrent SQLite writes and avoids resource contention under load.
+
+_job_queue: queue.Queue = queue.Queue()
+_worker_thread: threading.Thread | None = None
+_worker_lock = threading.Lock()
+
+
+def _queue_worker() -> None:
+    while True:
+        item = _job_queue.get()
+        if item is None:          # poison pill — stops the worker
+            _job_queue.task_done()
+            break
+        job_id, job_dir, pdf_path, run_llm_analysis, template_code = item
+        try:
+            process_job(job_id, job_dir, pdf_path, run_llm_analysis, template_code)
+        except Exception as exc:
+            fail_job(job_dir, str(exc), template_code=template_code)
+        finally:
+            _job_queue.task_done()
+
+
+def _ensure_worker_running() -> None:
+    global _worker_thread
+    with _worker_lock:
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(
+                target=_queue_worker,
+                daemon=True,
+                name="rrj95-job-worker",
+            )
+            _worker_thread.start()
+
+
 def start_background_job(
     job_id: str,
     job_dir: Path,
@@ -513,26 +564,8 @@ def start_background_job(
     run_llm_analysis: bool,
     template_code: str,
 ) -> None:
-    worker = threading.Thread(
-        target=process_job_safely,
-        args=(job_id, job_dir, pdf_path, run_llm_analysis, template_code),
-        daemon=True,
-        name=f"rrj95-job-{job_id}",
-    )
-    worker.start()
-
-
-def process_job_safely(
-    job_id: str,
-    job_dir: Path,
-    pdf_path: Path,
-    run_llm_analysis: bool,
-    template_code: str,
-) -> None:
-    try:
-        process_job(job_id, job_dir, pdf_path, run_llm_analysis, template_code)
-    except Exception as exc:
-        fail_job(job_dir, str(exc), template_code=template_code)
+    _ensure_worker_running()
+    _job_queue.put((job_id, job_dir, pdf_path, run_llm_analysis, template_code))
 
 
 def create_job(
@@ -734,6 +767,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
         zip_name = first_matching(files, lambda name: name.endswith(".zip"))
         csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
         status_label, status_tone = humanize_status(str(row.get("status") or "queued"))
+        meta = load_job_metadata(job_dir) if job_dir.exists() else {}
         jobs.append(
             {
                 "job_id": job_id,
@@ -752,6 +786,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
                 if (zip_name or csv_name)
                 else "",
+                "parse_confidence": meta.get("parse_confidence"),
             }
         )
 
@@ -935,6 +970,7 @@ def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
                 if (zip_name or csv_name)
                 else "",
+                "parse_confidence": metadata.get("parse_confidence"),
             }
         )
 

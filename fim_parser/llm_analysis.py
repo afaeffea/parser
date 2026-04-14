@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import textwrap
 import time
 from pathlib import Path
@@ -24,7 +25,23 @@ DEFAULT_POLL_INTERVAL_SEC = int(os.getenv("OPENAI_ANALYSIS_POLL_INTERVAL_SEC", "
 
 ANALYSIS_REPORT_JSON = "parser_adaptation_report.json"
 ANALYSIS_REPORT_MD = "parser_adaptation_report.md"
-ANALYSIS_EXCERPT_PDF = "analysis_first_30_pages.pdf"
+ANALYSIS_EXCERPT_PDF = "analysis_excerpt.pdf"
+
+# Pattern to locate pages with actual work/task content (fault isolation procedures).
+_CONTENT_SCAN_RE = re.compile(
+    r"(?:РАБОТА|Работа|WORK|TASK)\s+\d{2}[-–\u2013]\d{2}",
+    re.IGNORECASE,
+)
+
+# Aircraft type fingerprints — checked in order, first match wins.
+_AIRCRAFT_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"RRJ-?95|SSJ[-\s]?100|Sukhoi\s+Superjet", re.IGNORECASE), "RRJ-95 (Sukhoi Superjet 100)"),
+    (re.compile(r"Boeing\s+7[0-9]{2}", re.IGNORECASE), "Boeing 7xx"),
+    (re.compile(r"Airbus\s+A[0-9]{3}", re.IGNORECASE), "Airbus Axxx"),
+    (re.compile(r"\bATR[-\s]?\d{2}\b", re.IGNORECASE), "ATR"),
+    (re.compile(r"Embraer|ERJ[-\s]?\d{3}|E[-\s]?[12]\d{2}", re.IGNORECASE), "Embraer"),
+    (re.compile(r"Bombardier|CRJ[-\s]?\d{3}", re.IGNORECASE), "Bombardier"),
+]
 
 # Confidence threshold below which LLM extraction is triggered automatically.
 CONFIDENCE_THRESHOLD = float(os.getenv("PARSER_CONFIDENCE_THRESHOLD", "0.6"))
@@ -74,6 +91,131 @@ EXTRACTION_SCHEMA: dict[str, Any] = {
         }
     },
     "required": ["work_items"],
+}
+
+# Combined schema: returns analysis report + extracted work items in one API call.
+# Used by analyze_and_extract() when confidence is low.
+UNIFIED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "detected_document": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "family": {"type": "string"},
+                "document_code_or_title": {"type": "string"},
+                "revision_or_version": {"type": "string"},
+                "document_year": {"type": "string"},
+                "evidence_pages": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["family", "document_code_or_title", "revision_or_version", "document_year", "evidence_pages"],
+        },
+        "compatibility_assessment": {"type": "string", "enum": ["compatible", "partial", "needs_rewrite", "unknown"]},
+        "summary": {"type": "string"},
+        "parser_match": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "can_reuse_current_work_header_logic": {"type": "boolean"},
+                "can_reuse_current_section_detection": {"type": "boolean"},
+                "can_reuse_current_cas_extraction": {"type": "boolean"},
+                "can_reuse_current_cause_extraction": {"type": "boolean"},
+                "can_reuse_current_step_tree_logic": {"type": "boolean"},
+                "main_breakpoints": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": [
+                "can_reuse_current_work_header_logic", "can_reuse_current_section_detection",
+                "can_reuse_current_cas_extraction", "can_reuse_current_cause_extraction",
+                "can_reuse_current_step_tree_logic", "main_breakpoints",
+            ],
+        },
+        "rewrite_tasks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "parser_area": {"type": "string"},
+                    "current_logic": {"type": "string"},
+                    "new_document_pattern": {"type": "string"},
+                    "why_it_breaks": {"type": "string"},
+                    "what_to_change": {"type": "string"},
+                    "suggested_code_targets": {"type": "array", "items": {"type": "string"}},
+                    "suggested_regex_or_algorithm": {"type": "string"},
+                    "evidence_pages": {"type": "array", "items": {"type": "integer"}},
+                    "confidence": {"type": "number"},
+                },
+                "required": [
+                    "priority", "parser_area", "current_logic", "new_document_pattern",
+                    "why_it_breaks", "what_to_change", "suggested_code_targets",
+                    "suggested_regex_or_algorithm", "evidence_pages", "confidence",
+                ],
+            },
+        },
+        "extraction_blueprint": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "work_header_patterns": {"type": "array", "items": {"type": "string"}},
+                "section_heading_map": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "pdf_heading": {"type": "string"},
+                            "target_field": {"type": "string"},
+                            "notes": {"type": "string"},
+                        },
+                        "required": ["pdf_heading", "target_field", "notes"],
+                    },
+                },
+                "cas_patterns": {"type": "array", "items": {"type": "string"}},
+                "cause_patterns": {"type": "array", "items": {"type": "string"}},
+                "step_markers": {"type": "array", "items": {"type": "string"}},
+                "table_handling_notes": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["work_header_patterns", "section_heading_map", "cas_patterns", "cause_patterns", "step_markers", "table_handling_notes"],
+        },
+        "migration_plan": {"type": "array", "items": {"type": "string"}},
+        "risks": {"type": "array", "items": {"type": "string"}},
+        "work_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "document_code": {"type": "string"},
+                    "system_name": {"type": "string"},
+                    "cas_messages": {"type": "array", "items": {"type": "string"}},
+                    "causes": {"type": "array", "items": {"type": "string"}},
+                    "preparatory_steps": {"type": "array", "items": {"type": "string"}},
+                    "transitions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "step_type": {"type": "string"},
+                                "current_step": {"type": "string"},
+                                "result": {"type": "string"},
+                                "next_step": {"type": "string"},
+                            },
+                            "required": ["step_type", "current_step", "result", "next_step"],
+                        },
+                    },
+                    "resolution_confirmation_steps": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["document_code", "system_name", "cas_messages", "causes", "preparatory_steps", "transitions", "resolution_confirmation_steps"],
+            },
+        },
+    },
+    "required": [
+        "detected_document", "compatibility_assessment", "summary", "parser_match",
+        "rewrite_tasks", "extraction_blueprint", "migration_plan", "risks", "work_items",
+    ],
 }
 
 ANALYSIS_SCHEMA: dict[str, Any] = {
@@ -226,11 +368,12 @@ class ParserAdaptationAnalyzer:
         pdf_path: Path,
         job_dir: Path,
         local_parse_summary: dict[str, Any],
+        aircraft_type: str = "",
         progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         if progress_callback:
             progress_callback("llm_extracting_excerpt")
-        excerpt_path, page_count = extract_first_pages(
+        excerpt_path, page_count = extract_relevant_pages(
             pdf_path,
             job_dir / ANALYSIS_EXCERPT_PDF,
             self.page_limit,
@@ -245,7 +388,7 @@ class ParserAdaptationAnalyzer:
             progress_callback("llm_requesting_analysis")
         response, used_temperature = self._create_analysis_response(
             client=client,
-            prompt_text=build_analysis_prompt(local_parse_summary, page_count),
+            prompt_text=build_analysis_prompt(local_parse_summary, page_count, aircraft_type),
             file_id=file_id,
         )
 
@@ -354,7 +497,7 @@ class ParserAdaptationAnalyzer:
         """
         if progress_callback:
             progress_callback("llm_extracting_excerpt")
-        excerpt_path, page_count = extract_first_pages(
+        excerpt_path, page_count = extract_relevant_pages(
             pdf_path,
             job_dir / ANALYSIS_EXCERPT_PDF,
             self.page_limit,
@@ -409,23 +552,158 @@ class ParserAdaptationAnalyzer:
         payload = json.loads(extract_response_text(response))
         return payload.get("work_items", [])
 
+    def analyze_and_extract(
+        self,
+        pdf_path: Path,
+        job_dir: Path,
+        local_parse_summary: dict[str, Any],
+        aircraft_type: str = "",
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """
+        Single LLM call that returns both the structural analysis report and
+        extracted work items. Use this instead of calling analyze_pdf() +
+        extract_work_items() separately when confidence is below threshold.
 
-def extract_first_pages(pdf_path: Path, target_path: Path, page_limit: int) -> tuple[Path, int]:
+        Returns: (analysis_report_dict, work_items_list)
+        """
+        if progress_callback:
+            progress_callback("llm_extracting_excerpt")
+        excerpt_path, page_count = extract_relevant_pages(
+            pdf_path,
+            job_dir / ANALYSIS_EXCERPT_PDF,
+            self.page_limit,
+        )
+
+        client = self._build_client()
+        if progress_callback:
+            progress_callback("llm_uploading_excerpt")
+        file_id = self._upload_pdf_excerpt(client, excerpt_path)
+
+        if progress_callback:
+            progress_callback("llm_requesting_analysis")
+
+        prompt_text = build_unified_prompt(local_parse_summary, page_count, aircraft_type)
+        request_payload: dict[str, Any] = {
+            "model": self.model,
+            "reasoning": {"effort": self.reasoning_effort},
+            "background": self.background,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": prompt_text},
+                        {"type": "input_file", "file_id": file_id},
+                    ],
+                }
+            ],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "fim_unified_analysis",
+                    "schema": UNIFIED_SCHEMA,
+                    "strict": True,
+                }
+            },
+        }
+        used_temperature = self.temperature
+        if used_temperature is not None:
+            request_payload["temperature"] = used_temperature
+
+        try:
+            response = client.responses.create(**request_payload)
+        except Exception as exc:
+            if used_temperature is None or not should_retry_without_temperature(exc):
+                raise
+            request_payload.pop("temperature", None)
+            response = client.responses.create(**request_payload)
+
+        if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
+            if progress_callback:
+                progress_callback("llm_waiting_for_result")
+            response = self._wait_for_response(client, response.id, progress_callback=progress_callback)
+
+        payload = json.loads(extract_response_text(response))
+        payload["analysis_meta"] = {
+            "model": self.model,
+            "reasoning_effort": self.reasoning_effort,
+            "temperature_requested": self.temperature,
+            "temperature_applied": used_temperature,
+            "page_limit": page_count,
+            "source_pdf": pdf_path.name,
+            "excerpt_pdf": excerpt_path.name,
+        }
+        work_items = payload.pop("work_items", [])
+        return payload, work_items
+
+
+def _find_content_start_page(pdf_path: Path, total_pages: int, scan_limit: int = 250) -> int:
+    """
+    Scan the PDF to find the first page with actual work/task content.
+    Normalises CID sequences before matching so encoding quirks don't block detection.
+    Returns 0-based page index (2 context pages before the first hit).
+    Falls back to 0 if nothing found.
+    """
+    try:
+        import pdfplumber as _plumber
+
+        limit = min(scan_limit, total_pages)
+        with _plumber.open(str(pdf_path)) as pdf:
+            for i in range(limit):
+                raw = pdf.pages[i].extract_text() or ""
+                normalized = re.sub(r"\(cid:\d+\)", " ", raw)
+                if _CONTENT_SCAN_RE.search(normalized):
+                    return max(0, i - 2)
+    except Exception:
+        pass
+    return 0
+
+
+def extract_relevant_pages(pdf_path: Path, target_path: Path, page_limit: int) -> tuple[Path, int]:
+    """
+    Extract a smart window of pages starting where actual work content begins.
+    Falls back to the first `page_limit` pages when no content markers are found.
+    """
     try:
         from pypdf import PdfReader, PdfWriter
     except ImportError as exc:
         raise RuntimeError("Не установлена библиотека pypdf. Выполните установку зависимостей.") from exc
 
     reader = PdfReader(str(pdf_path))
+    total_pages = len(reader.pages)
+    start = _find_content_start_page(pdf_path, total_pages)
+    end = min(total_pages, start + page_limit)
+
     writer = PdfWriter()
-    pages_to_copy = min(page_limit, len(reader.pages))
-    for page_index in range(pages_to_copy):
-        writer.add_page(reader.pages[page_index])
+    for i in range(start, end):
+        writer.add_page(reader.pages[i])
 
     with target_path.open("wb") as handle:
         writer.write(handle)
 
-    return target_path, pages_to_copy
+    return target_path, end - start
+
+
+def detect_aircraft_type(pdf_path: Path, scan_pages: int = 10) -> str:
+    """
+    Scan the first few pages to identify the aircraft type.
+    Returns a human-readable string, e.g. 'RRJ-95 (Sukhoi Superjet 100)'.
+    """
+    try:
+        import pdfplumber as _plumber
+
+        combined = ""
+        with _plumber.open(str(pdf_path)) as pdf:
+            limit = min(scan_pages, len(pdf.pages))
+            for i in range(limit):
+                combined += pdf.pages[i].extract_text() or ""
+        combined = re.sub(r"\(cid:\d+\)", " ", combined)
+        for pattern, name in _AIRCRAFT_PATTERNS:
+            if pattern.search(combined):
+                return name
+    except Exception:
+        pass
+    return "неизвестный тип ВС"
 
 
 def extract_response_text(response: Any) -> str:
@@ -483,13 +761,18 @@ def should_retry_without_temperature(exc: Exception) -> bool:
     )
 
 
-def build_analysis_prompt(local_parse_summary: dict[str, Any], page_count: int) -> str:
+def build_analysis_prompt(
+    local_parse_summary: dict[str, Any],
+    page_count: int,
+    aircraft_type: str = "",
+) -> str:
+    ac = aircraft_type or "неизвестный тип ВС"
     parser_snapshot = build_current_parser_logic_snapshot()
     return textwrap.dedent(
         f"""
-        Ты анализируешь новый PDF-документ семейства RRJ-95 и сравниваешь его структуру
-        с текущей логикой Python-парсера. К PDF приложен только вырезанный фрагмент из первых
-        {page_count} страниц. Используй и визуальную структуру страниц, и извлеченный текст PDF.
+        Ты анализируешь PDF-документ РПУН воздушного судна {ac} и сравниваешь его структуру
+        с текущей логикой Python-парсера. Приложен фрагмент из {page_count} страниц.
+        Используй и визуальную структуру страниц, и извлечённый текст PDF.
 
         Цель:
         1. Определи, совместим ли текущий парсер с новым документом.
@@ -512,6 +795,51 @@ def build_analysis_prompt(local_parse_summary: dict[str, Any], page_count: int) 
           fim_parser/parser.py:parse_cas_messages.
 
         Верни только JSON по схеме.
+        """
+    ).strip()
+
+
+def build_unified_prompt(
+    local_parse_summary: dict[str, Any],
+    page_count: int,
+    aircraft_type: str = "",
+) -> str:
+    """
+    Prompt for the unified analyze_and_extract() call.
+    Asks for both the structural analysis report and direct work-item extraction
+    in a single response.
+    """
+    ac = aircraft_type or "неизвестный тип ВС"
+    parser_snapshot = build_current_parser_logic_snapshot()
+    return textwrap.dedent(
+        f"""
+        Ты анализируешь PDF-документ РПУН воздушного судна {ac}.
+        Приложен фрагмент из {page_count} страниц.
+
+        ЧАСТЬ 1 — Структурный анализ:
+        Сравни структуру документа с текущей логикой Python-парсера.
+        - Определи совместимость (compatible / partial / needs_rewrite / unknown).
+        - Перечисли задачи по переписыванию кода.
+        - Для всех выводов указывай evidence_pages.
+
+        Текущая логика парсера:
+        {json.dumps(parser_snapshot, ensure_ascii=False, indent=2)}
+
+        Результат локального запуска парсера:
+        {json.dumps(local_parse_summary, ensure_ascii=False, indent=2)}
+
+        ЧАСТЬ 2 — Извлечение работ:
+        Для каждой РАБОТЫ (строка «Работа XX-XX-XX-XXX-XXX» или «РАБОТА ...») извлеки:
+        document_code, system_name, cas_messages, causes, preparatory_steps,
+        transitions (step_type / current_step / result / next_step),
+        resolution_confirmation_steps.
+
+        Правила:
+        - Извлекай только то, что явно написано в документе.
+        - Если раздел отсутствует, оставь список пустым.
+        - Все строки возвращай на языке оригинала.
+
+        Верни только JSON по схеме, без пояснений.
         """
     ).strip()
 
@@ -668,21 +996,28 @@ def render_analysis_markdown(report: dict[str, Any]) -> str:
 
 def compute_parse_confidence(work_items: list[WorkItem]) -> float:
     """
-    Score how complete the rule-based parse result is (0.0 – 1.0).
+    Weighted confidence score (0.0 – 1.0) for rule-based parse completeness.
 
-    Three equally-weighted criteria per WorkItem:
-      • has at least one CAS message
-      • has at least one cause
-      • has at least one search step
+    Per WorkItem four components are evaluated:
+      • CAS (30 %): presence (binary) + quantity saturation (up to 3 messages → 1.0)
+      • Causes (25 %): presence + quantity saturation (up to 3 causes → 1.0)
+      • Steps (35 %): presence + depth saturation (up to 5 step-nodes → 1.0)
+      • Preparatory (10 %): any preparatory steps present
 
     Returns the mean score across all work items (0.0 if none found).
     """
     if not work_items:
         return 0.0
-    scores = [
-        (int(bool(w.cas_messages)) + int(bool(w.causes)) + int(bool(w.search_steps))) / 3.0
-        for w in work_items
-    ]
+
+    scores: list[float] = []
+    for w in work_items:
+        cas_score = 0.5 * int(bool(w.cas_messages)) + 0.5 * min(1.0, len(w.cas_messages) / 3.0)
+        cause_score = 0.5 * int(bool(w.causes)) + 0.5 * min(1.0, len(w.causes) / 3.0)
+        steps_score = 0.5 * int(bool(w.search_steps)) + 0.5 * min(1.0, len(w.search_steps) / 5.0)
+        prep_score = float(bool(w.preparatory_steps))
+        item = 0.30 * cas_score + 0.25 * cause_score + 0.35 * steps_score + 0.10 * prep_score
+        scores.append(item)
+
     return sum(scores) / len(scores)
 
 

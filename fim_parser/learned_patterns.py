@@ -74,31 +74,66 @@ def invalidate_cache() -> None:
     _cache = None
 
 
-def get_cid_map() -> dict[str, str]:
-    """Return merged CID→character map (built-ins + learned)."""
+# ── Family-aware helpers ─────────────────────────────────────────────────────
+
+def _family_key(family: str) -> str:
+    """Normalise family name to a safe JSON key."""
+    return family.strip().lower().replace(" ", "_") or "default"
+
+
+def get_cid_map(family: str = "default") -> dict[str, str]:
+    """
+    Return merged CID→character map.
+
+    Layers (last wins):
+      1. Built-in defaults (_BUILTIN_CID_MAP)
+      2. Global learned mappings (applies to all families)
+      3. Family-specific learned mappings
+    """
     result = dict(_BUILTIN_CID_MAP)
-    result.update(_load().get("cid_mappings", {}))
+    data = _load()
+    result.update(data.get("cid_mappings", {}))
+    fk = _family_key(family)
+    result.update(data.get("families", {}).get(fk, {}).get("cid_mappings", {}))
     return result
 
 
-def get_section_aliases() -> dict[str, str]:
-    """Return learned section-name → field-key aliases."""
-    return dict(_load().get("section_aliases", {}))
+def get_section_aliases(family: str = "default") -> dict[str, str]:
+    """
+    Return section-name → field-key aliases.
+
+    Layers (last wins):
+      1. Global learned aliases
+      2. Family-specific learned aliases
+    """
+    data = _load()
+    result: dict[str, str] = dict(data.get("section_aliases", {}))
+    fk = _family_key(family)
+    result.update(data.get("families", {}).get(fk, {}).get("section_aliases", {}))
+    return result
 
 
 def update_from_blueprint(
     blueprint: dict[str, Any],
+    family: str = "default",
     current_section_keys: set[str] | None = None,
 ) -> bool:
     """
     Extract learnable patterns from an LLM extraction_blueprint and persist them.
+
+    Patterns are stored under the given document *family* namespace so they don't
+    contaminate CID or section maps for other document families.
+
     Returns True if any new patterns were saved.
     """
     changed = False
+    fk = _family_key(family)
     patterns = dict(_load())
+    families: dict[str, Any] = dict(patterns.get("families", {}))
+    fam_data: dict[str, Any] = dict(families.get(fk, {}))
 
     # ── CID mappings from table_handling_notes ──────────────────────────────
-    cid_map: dict[str, str] = dict(patterns.get("cid_mappings", {}))
+    cid_map: dict[str, str] = dict(fam_data.get("cid_mappings", {}))
     for note in blueprint.get("table_handling_notes", []):
         for m in _CID_NOTE_RE.finditer(note):
             cid_num, meaning = m.group(1), m.group(2).lower()
@@ -112,7 +147,7 @@ def update_from_blueprint(
                 changed = True
 
     # ── Section aliases from section_heading_map ─────────────────────────────
-    section_aliases: dict[str, str] = dict(patterns.get("section_aliases", {}))
+    section_aliases: dict[str, str] = dict(fam_data.get("section_aliases", {}))
     for item in blueprint.get("section_heading_map", []):
         heading = (item.get("pdf_heading") or "").strip()
         target = (item.get("target_field") or "").strip()
@@ -126,8 +161,10 @@ def update_from_blueprint(
             changed = True
 
     if changed:
-        patterns["cid_mappings"] = cid_map
-        patterns["section_aliases"] = section_aliases
+        fam_data["cid_mappings"] = cid_map
+        fam_data["section_aliases"] = section_aliases
+        families[fk] = fam_data
+        patterns["families"] = families
         _save(patterns)
 
     return changed
