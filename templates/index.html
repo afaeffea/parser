@@ -518,9 +518,9 @@
         }
 
         function syncSelectedFile() {
-          const fileName = fileInput.files?.[0]?.name || manualFilenameInput?.value?.trim() || "— Выберите PDF-документ —";
+          const hasFile = !!(fileInput.files?.[0] || manualFilenameInput?.value?.trim());
           selectedFileNodes.forEach((node) => {
-            node.textContent = fileName;
+            node.textContent = hasFile ? "✓ Файл выбран" : "— Выберите PDF-документ —";
           });
         }
 
