@@ -38,6 +38,7 @@ from fim_parser.parser import reload_patterns
 from fim_parser.storage import (
     count_templates as count_persisted_templates,
     create_document_record,
+    create_template as create_persisted_template,
     delete_template as delete_persisted_template,
     delete_rule as delete_persisted_rule,
     get_template as get_persisted_template,
@@ -288,6 +289,39 @@ def csv_editor_save(job_id: str, file_type: str):
         return jsonify({"error": str(exc)}), 500
 
     return jsonify({"ok": True, "rows_saved": len(payload["rows"])})
+
+
+@app.post("/save-job-template/<job_id>")
+def save_job_template(job_id: str):
+    """Save the LLM-adapted profile from a completed job as a named reusable template."""
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        abort(404)
+
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Укажите название шаблона."}), 400
+
+    metadata = load_job_metadata(job_dir)
+    if not metadata.get("llm_analysis_enabled"):
+        return jsonify({"error": "LLM-анализ не был выполнен для этого документа."}), 400
+
+    aircraft_type = str(metadata.get("aircraft_type") or "")
+    description = "Сохранённый LLM-профиль"
+    if aircraft_type:
+        description += f" · ВС: {aircraft_type}"
+    filename = str(metadata.get("uploaded_filename") or "")
+    if filename:
+        description += f" · {filename}"
+
+    code = create_persisted_template(
+        name,
+        type="LLM-адаптация",
+        description=description,
+        code=f"saved_{job_id[:8]}",
+    )
+    return jsonify({"ok": True, "code": code, "name": name})
 
 
 @app.post("/templates/<template_code>/update")
@@ -556,6 +590,7 @@ def process_job(
             "parse_confidence": round(parse_confidence, 3),
             "llm_extraction_used": bool(llm_items),
             "profile_updated": profile_updated,
+            "aircraft_type": aircraft_type,
             "parse_error": parse_error,
             "llm_analysis_enabled": run_llm_analysis,
             "analysis_error": analysis_error,

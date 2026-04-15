@@ -350,6 +350,29 @@ def fetch_templates(
     return templates
 
 
+def create_template(
+    name: str,
+    *,
+    type: str = "LLM-адаптация",
+    description: str = "",
+    code: str | None = None,
+) -> str:
+    """Insert a new custom template and return its code."""
+    import time as _time
+    template_code = code or f"saved_{int(_time.time())}"
+    with get_connection() as connection:
+        existing = connection.execute(
+            "SELECT id FROM templates WHERE code = ?", (template_code,)
+        ).fetchone()
+        if existing is not None:
+            return template_code
+        connection.execute(
+            "INSERT INTO templates(code, name, type, description) VALUES (?, ?, ?, ?)",
+            (template_code, name, type, description),
+        )
+    return template_code
+
+
 def list_templates() -> list[dict[str, Any]]:
     with get_connection() as connection:
         return fetch_templates(connection)

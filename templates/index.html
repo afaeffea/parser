@@ -167,7 +167,9 @@
           class="upload-form"
           id="parse-form"
         >
-          <input type="hidden" name="template_code" value="fim2022" />
+          <!-- Real submitted fields (updated by JS) -->
+          <input type="hidden" name="template_code" value="fim2022" id="hidden-template-code" />
+          <input type="hidden" name="enable_llm_analysis" value="" id="hidden-llm-flag" />
 
           <div class="extract-grid">
             <div class="form-card">
@@ -186,19 +188,21 @@
               />
             </div>
 
-            <div class="form-card llm-toggle-card">
-              <span class="field-label">LLM-адаптация</span>
-              <label class="llm-toggle" for="llm_toggle">
-                <input type="checkbox" id="llm_toggle" class="llm-toggle__input" data-llm-checkbox />
-                <span class="llm-toggle__track">
-                  <span class="llm-toggle__thumb"></span>
-                </span>
-                <span class="llm-toggle__label" data-llm-label>Выключена</span>
-              </label>
-              <p class="llm-toggle__desc" data-llm-desc>
-                При включении GPT-5.4 проверит документ на расхождения со стандартным профилем FIM 2022 и обновит его автоматически.
+            <div class="form-card">
+              <label class="field-label" for="profile-select">Профиль извлечения</label>
+              <select id="profile-select" class="field-select" data-profile-select>
+                {% for template in dashboard.templates %}
+                <option value="{{ template.code }}"
+                  data-llm="0"
+                  {% if template.code == 'fim2022' %}selected{% endif %}>
+                  {{ template.title }}
+                </option>
+                {% endfor %}
+                <option value="__llm__" data-llm="1">GPT-5.4 LLM-адаптация</option>
+              </select>
+              <p class="llm-toggle__desc" id="profile-hint" style="margin-top:.5rem">
+                Стандартный алгоритм FIM 2022 без LLM.
               </p>
-              <input type="hidden" name="enable_llm_analysis" value="" data-llm-flag />
             </div>
           </div>
 
@@ -206,8 +210,8 @@
             <button type="submit" class="button button--dark button--large">▶ Запустить извлечение</button>
             <div class="extract-hint">
               <span class="hint-chip">Стандарт FIM 2022</span>
-              <span class="hint-chip" data-aircraft-chip>Авто-детекция главы</span>
-              <span class="hint-chip hint-chip--llm is-hidden" data-llm-chip hidden>GPT-5.4 + reasoning</span>
+              <span class="hint-chip">Авто-детекция главы</span>
+              <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>GPT-5.4 + reasoning</span>
             </div>
           </div>
 
@@ -477,10 +481,11 @@
         const fileInput = document.querySelector("[data-file-input]");
         const selectedFileNodes = Array.from(document.querySelectorAll("[data-selected-file]"));
         const manualFilenameInput = document.querySelector("[data-manual-filename]");
-        const llmCheckbox = document.querySelector("[data-llm-checkbox]");
-        const llmFlag = document.querySelector("[data-llm-flag]");
-        const llmLabel = document.querySelector("[data-llm-label]");
-        const llmChip = document.querySelector("[data-llm-chip]");
+        const profileSelect   = document.getElementById("profile-select");
+        const hiddenTplCode   = document.getElementById("hidden-template-code");
+        const hiddenLlmFlag   = document.getElementById("hidden-llm-flag");
+        const profileHint     = document.getElementById("profile-hint");
+        const llmChip         = document.getElementById("llm-chip");
 
         if (!form || !submitButton || !window.fetch || !fileInput) {
           return;
@@ -498,11 +503,18 @@
           window.history.replaceState(null, "", `#${viewName}`);
         }
 
-        function syncLlmToggle() {
-          const on = llmCheckbox?.checked;
-          if (llmFlag) llmFlag.value = on ? "on" : "";
-          if (llmLabel) llmLabel.textContent = on ? "Включена" : "Выключена";
-          if (llmChip) { llmChip.hidden = !on; llmChip.classList.toggle("is-hidden", !on); }
+        function syncProfileSelect() {
+          if (!profileSelect) return;
+          const val   = profileSelect.value;
+          const isLlm = val === "__llm__" || profileSelect.selectedOptions[0]?.dataset.llm === "1";
+          if (hiddenLlmFlag) hiddenLlmFlag.value = isLlm ? "on" : "";
+          if (hiddenTplCode) hiddenTplCode.value  = (val === "__llm__") ? "fim2022" : val;
+          if (llmChip)  { llmChip.hidden = !isLlm; llmChip.classList.toggle("is-hidden", !isLlm); }
+          if (profileHint) {
+            profileHint.textContent = isLlm
+              ? "GPT-5.4 проверит документ на расхождения с FIM 2022 и автоматически обновит профиль."
+              : "Стандартный алгоритм FIM 2022 без LLM.";
+          }
         }
 
         function syncSelectedFile() {
@@ -660,13 +672,13 @@
           activateView("extraction");
         });
 
-        llmCheckbox?.addEventListener("change", syncLlmToggle);
+        profileSelect?.addEventListener("change", syncProfileSelect);
 
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
           clearError();
           stopPolling();
-          syncLlmToggle();
+          syncProfileSelect();
           syncSelectedFile();
 
           if (!fileInput.files?.length) {
@@ -704,7 +716,7 @@
           }
         });
 
-        syncLlmToggle();
+        syncProfileSelect();
         syncSelectedFile();
 
         const initialView = window.location.hash ? window.location.hash.slice(1) : "documents";

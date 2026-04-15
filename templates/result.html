@@ -12,7 +12,7 @@
         <span class="topbar__logo">БЗ</span>
         <div>
           <p class="topbar__title">АвиаБЗ — Система формирования баз знаний</p>
-          <p class="topbar__subtitle">RRJ-95 / FIM parser</p>
+          <p class="topbar__subtitle">Самоадаптирующийся парсер РПУН · GPT-5.4</p>
         </div>
       </div>
 
@@ -33,12 +33,13 @@
           <div>
             <h1>База знаний</h1>
             <p>
-              Продукционные правила «ЕСЛИ — ТО»: {{ metadata.get('op_rows', 0) }} правил ·
+              {{ metadata.get('op_rows', 0) }} правил ·
               {{ metadata.get('uploaded_filename', '') }}
+              {% if metadata.get('profile_updated') %}<span class="badge badge--purple" style="margin-left:.5rem">⚡ LLM обновил профиль</span>{% endif %}
             </p>
           </div>
           {% if dashboard.export_url %}
-          <a class="button button--green" href="{{ dashboard.export_url }}">⬇ Экспорт CSV</a>
+          <a class="button button--green" href="{{ dashboard.export_url }}">⬇ Скачать архив</a>
           {% endif %}
         </div>
 
@@ -51,152 +52,22 @@
 
         {% if metadata.get('parse_error') %}
         <div class="warning-banner warning-banner--danger">
-          Локальный парсер завершился с ошибкой: {{ metadata.get('parse_error') }}
+          Локальный парсер: {{ metadata.get('parse_error') }}
         </div>
         {% endif %}
 
         {% if metadata.get('analysis_error') %}
         <div class="warning-banner warning-banner--danger">
-          LLM-анализ завершился с ошибкой: {{ metadata.get('analysis_error') }}
+          LLM-анализ: {{ metadata.get('analysis_error') }}
         </div>
-        {% elif metadata.get('llm_analysis_enabled') %}
+        {% elif metadata.get('llm_analysis_enabled') and not metadata.get('analysis_error') %}
         <div class="warning-banner">
-          Совместимость: <strong>{{ metadata.get('analysis_compatibility', 'unknown') }}</strong>.
-          Найдено задач на переписывание: <strong>{{ metadata.get('analysis_task_count', 0) }}</strong>.
-        </div>
-        {% endif %}
-
-        {% if dashboard.knowledge_preview %}
-        <div class="success-banner">✓ Превью правил готово для быстрого просмотра.</div>
-        <div class="section-subhead section-subhead--compact">
-          <h2>Превью правил</h2>
-          <p>Первые {{ dashboard.knowledge_preview|length }} правил показаны в компактном прокручиваемом окне.</p>
-        </div>
-        <div class="data-card">
-          <div class="table-window table-window--preview">
-          <table class="data-table rules-table">
-            <thead>
-              <tr>
-                <th>Шаг</th>
-                <th>ЕСЛИ (условие)</th>
-                <th>Результат</th>
-                <th>ТО (действие)</th>
-                <th>Ссылка</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in dashboard.knowledge_preview %}
-              <tr>
-                <td class="step-index">{{ row.step }}</td>
-                <td><div class="rules-table__text-window" title="{{ row.condition }}">{{ row.condition }}</div></td>
-                <td>
-                  <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
-                    {{ row.result }}
-                  </span>
-                </td>
-                <td><div class="rules-table__text-window rules-table__text-window--wide" title="{{ row.action }}">{{ row.action }}</div></td>
-                <td><div class="rules-table__text-window" title="{{ row.reference }}">{{ row.reference }}</div></td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-          </div>
-        </div>
-        {% else %}
-        <div class="empty-state">
-          <strong>Превью правил пока недоступно.</strong>
-          <span>Файлы можно скачать ниже, даже если таблица еще не собрана для предпросмотра.</span>
-        </div>
-        {% endif %}
-
-        {% if dashboard.knowledge_rows %}
-        <div class="success-banner">Готовая база знаний сохранена в SQLite и может редактироваться без повторного парсинга PDF.</div>
-        <div class="section-subhead section-subhead--compact">
-          <h2>Полный результат</h2>
-          <p>Длинный вывод помещен в отдельное окно с прокруткой, чтобы не растягивать всю страницу.</p>
-        </div>
-        <div class="data-card" id="knowledge">
-          <div class="table-window table-window--result">
-          <table class="data-table rules-table">
-            <thead>
-              <tr>
-                <th>Шаг</th>
-                <th>Если</th>
-                <th>Результат</th>
-                <th>То</th>
-                <th>Ссылка</th>
-                <th>Действия</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in dashboard.knowledge_rows %}
-              <tr>
-                <td class="step-index">{{ row.step }}</td>
-                <td><div class="rules-table__text-window" title="{{ row.condition }}">{{ row.condition }}</div></td>
-                <td>
-                  <span class="badge badge--{{ 'success' if row.result in ['ДА', 'Выполнено', 'Неисправность устранена'] else 'warning' }}">
-                    {{ row.result }}
-                  </span>
-                </td>
-                <td><div class="rules-table__text-window rules-table__text-window--wide" title="{{ row.action }}">{{ row.action }}</div></td>
-                <td><div class="rules-table__text-window" title="{{ row.reference }}">{{ row.reference }}</div></td>
-                <td>
-                  {% if row.editable %}
-                  <div class="rules-actions">
-                    <button type="button" class="ghost-button rules-actions__button" data-edit-rule="{{ row.id }}">Редакт.</button>
-                    <form method="post" action="{{ url_for('delete_knowledge_rule', job_id=job_id, rule_id=row.id) }}" class="inline-action-form">
-                      <button type="submit" class="ghost-button ghost-button--danger rules-actions__button">Удалить</button>
-                    </form>
-                  </div>
-                  {% else %}
-                  <span class="badge badge--muted">CSV</span>
-                  {% endif %}
-                </td>
-              </tr>
-              {% if row.editable %}
-              <tr class="rules-editor-row is-hidden" data-rule-form="{{ row.id }}" hidden>
-                <td colspan="6">
-                  <form method="post" action="{{ url_for('update_knowledge_rule', job_id=job_id, rule_id=row.id) }}" class="rule-editor">
-                    <input type="hidden" name="step_number" value="{{ row.step }}" />
-                    <div class="rule-editor__grid">
-                      <label class="rule-editor__field">
-                        <span>Условие</span>
-                        <input class="rule-editor__input" type="text" name="condition_text" value="{{ row.condition }}" />
-                      </label>
-                      <label class="rule-editor__field">
-                        <span>Результат</span>
-                        <input class="rule-editor__input" type="text" name="result_text" value="{{ row.result }}" />
-                      </label>
-                      <label class="rule-editor__field">
-                        <span>Действие</span>
-                        <input class="rule-editor__input" type="text" name="action_text" value="{{ row.action }}" />
-                      </label>
-                      <label class="rule-editor__field">
-                        <span>Документация</span>
-                        <input class="rule-editor__input" type="text" name="reference_text" value="{{ row.reference }}" />
-                      </label>
-                    </div>
-                    <div class="rule-editor__actions">
-                      <button type="submit" class="button button--dark button--small">Сохранить</button>
-                      <button type="button" class="button button--ghost button--small" data-cancel-rule="{{ row.id }}">Отмена</button>
-                    </div>
-                  </form>
-                </td>
-              </tr>
-              {% endif %}
-              {% endfor %}
-            </tbody>
-          </table>
-          </div>
+          Совместимость: <strong>{{ metadata.get('analysis_compatibility', '—') }}</strong> ·
+          Задач на переписывание: <strong>{{ metadata.get('analysis_task_count', 0) }}</strong>
         </div>
         {% endif %}
 
         <!-- ── CSV Editor ──────────────────────────────────────────────── -->
-        <div class="section-subhead section-subhead--compact" style="margin-top:2rem">
-          <h2>Редактор CSV</h2>
-          <p>Правьте данные прямо в браузере — изменения сохраняются в файл на сервере.</p>
-        </div>
-
         <div class="sheet-tabs">
           <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
           <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
@@ -209,16 +80,20 @@
             <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
             <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
             <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
+            <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
+            {% if metadata.get('llm_analysis_enabled') %}
+            <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Сохранить шаблон</button>
+            {% endif %}
           </div>
           <div class="sheet-wrap" id="sheet-wrap">
             <div class="sheet-empty" id="sheet-empty">Нет данных</div>
           </div>
         </div>
 
-        <div class="downloads-block">
+        <div class="downloads-block" style="margin-top:2rem">
           <div class="section-subhead">
             <h2>Файлы результата</h2>
-            <a class="inline-link" href="{{ url_for('index') }}#documents">Вернуться к документам</a>
+            <a class="inline-link" href="{{ url_for('index') }}#documents">К документам</a>
           </div>
           <div class="downloads-grid">
             {% for filename in files %}
@@ -235,7 +110,7 @@
         <div class="view-head">
           <div>
             <h1>История обработки</h1>
-            <p>Журнал последних операций извлечения данных и формирования базы знаний.</p>
+            <p>Журнал последних операций извлечения данных.</p>
           </div>
         </div>
 
@@ -274,16 +149,28 @@
       </section>
     </main>
 
-    <!-- Toast helper (same pattern as index.html) -->
+    <!-- Save-template modal -->
+    <div id="tpl-modal" class="modal-overlay is-hidden" hidden aria-modal="true" role="dialog">
+      <div class="modal-box">
+        <h2 style="margin:0 0 .75rem">Сохранить шаблон</h2>
+        <p style="margin:0 0 1rem;color:var(--text-secondary,#6b7280);font-size:.875rem">
+          Адаптированный профиль будет доступен в выпадающем списке при следующей загрузке документа.
+        </p>
+        <label class="field-label" for="tpl-name-input">Название шаблона</label>
+        <input id="tpl-name-input" class="field-input" type="text" placeholder="Например: Superjet 100 / Глава 29" style="width:100%;margin-bottom:1rem" />
+        <div style="display:flex;gap:.5rem;justify-content:flex-end">
+          <button class="button button--ghost button--small" id="tpl-cancel">Отмена</button>
+          <button class="button button--dark button--small" id="tpl-confirm">Сохранить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast container -->
+    <div class="toast-container" id="toast-container"></div>
+
     <script>
       window.showToast = function(message, tone = "info", duration = 4000) {
-        let container = document.getElementById("toast-container");
-        if (!container) {
-          container = document.createElement("div");
-          container.id = "toast-container";
-          container.className = "toast-container";
-          document.body.appendChild(container);
-        }
+        const container = document.getElementById("toast-container");
         const toast = document.createElement("div");
         toast.className = `toast toast--${tone}`;
         toast.innerHTML = `<span style="flex:1">${message}</span><button class="toast__close" aria-label="Закрыть">✕</button>`;
@@ -300,34 +187,36 @@
     <!-- CSV Spreadsheet Editor -->
     <script>
       (() => {
-        const JOB_ID = {{ job_id | tojson }};
-        const tabs      = Array.from(document.querySelectorAll("[data-sheet-tab]"));
-        const wrap      = document.getElementById("sheet-wrap");
-        const fileLabel = document.getElementById("sheet-filename");
-        const dirtyBadge= document.getElementById("sheet-dirty-badge");
-        const saveBtn   = document.getElementById("sheet-save");
-        const addRowBtn = document.getElementById("sheet-add-row");
-        const delRowBtn = document.getElementById("sheet-del-row");
+        const JOB_ID     = {{ job_id | tojson }};
+        const tabs       = Array.from(document.querySelectorAll("[data-sheet-tab]"));
+        const wrap       = document.getElementById("sheet-wrap");
+        const fileLabel  = document.getElementById("sheet-filename");
+        const dirtyBadge = document.getElementById("sheet-dirty-badge");
+        const saveBtn    = document.getElementById("sheet-save");
+        const addRowBtn  = document.getElementById("sheet-add-row");
+        const delRowBtn  = document.getElementById("sheet-del-row");
+        const dlBtn      = document.getElementById("sheet-download");
+        const saveTplBtn = document.getElementById("sheet-save-tpl");
 
         let currentType    = "op";
         let currentHeaders = [];
-        let originalData   = [];   // snapshot for dirty detection
-        let selectedRow    = -1;   // 0-based data row index
+        let currentFilename = "";
+        let originalData   = [];
+        let selectedRow    = -1;
 
-        // ── Dirty tracking ───────────────────────────────────────────────
+        // ── Dirty tracking ────────────────────────────────────────────────
         function markDirty(cell) {
           cell.classList.add("is-dirty");
           dirtyBadge.hidden = false;
           dirtyBadge.classList.remove("is-hidden");
         }
-
         function clearDirty() {
           dirtyBadge.hidden = true;
           dirtyBadge.classList.add("is-hidden");
           document.querySelectorAll(".sheet-cell.is-dirty").forEach(c => c.classList.remove("is-dirty"));
         }
 
-        // ── Collect current grid data ─────────────────────────────────────
+        // ── Collect rows ──────────────────────────────────────────────────
         function collectRows() {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return [];
@@ -336,55 +225,19 @@
           );
         }
 
-        // ── Render table ─────────────────────────────────────────────────
-        function renderTable(headers, rows) {
-          currentHeaders = headers;
-          originalData   = rows.map(r => [...r]);
-
-          const table = document.createElement("table");
-          table.className = "sheet-table";
-
-          // Header
-          const thead = document.createElement("thead");
-          const htr   = document.createElement("tr");
-          const rnTh  = document.createElement("th");
-          rnTh.textContent = "#";
-          htr.appendChild(rnTh);
-          headers.forEach(h => {
-            const th = document.createElement("th");
-            th.textContent = h;
-            htr.appendChild(th);
-          });
-          thead.appendChild(htr);
-          table.appendChild(thead);
-
-          // Body
-          const tbody = document.createElement("tbody");
-          rows.forEach((row, ri) => {
-            tbody.appendChild(buildRow(ri, row, headers.length));
-          });
-          table.appendChild(tbody);
-
-          wrap.innerHTML = "";
-          wrap.appendChild(table);
-          clearDirty();
-          selectedRow = -1;
-        }
-
+        // ── Build a data row TR ───────────────────────────────────────────
         function buildRow(ri, row, colCount) {
           const tr = document.createElement("tr");
           tr.dataset.rowIndex = ri;
 
-          // Row number cell
           const rn = document.createElement("td");
           rn.className = "sheet-rownum";
           rn.textContent = ri + 1;
           rn.addEventListener("click", () => selectRow(ri));
           tr.appendChild(rn);
 
-          // Data cells
           for (let ci = 0; ci < colCount; ci++) {
-            const td = document.createElement("td");
+            const td  = document.createElement("td");
             const div = document.createElement("div");
             div.className = "sheet-cell";
             div.contentEditable = "true";
@@ -398,7 +251,6 @@
               dirtyBadge.hidden = !anyDirty;
               dirtyBadge.classList.toggle("is-hidden", !anyDirty);
             });
-            // Keyboard navigation
             div.addEventListener("keydown", e => {
               if (e.key === "Tab") {
                 e.preventDefault();
@@ -407,8 +259,7 @@
                 next?.focus();
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                const next = wrap.querySelector(`[data-row="${ri + 1}"][data-col="${ci}"]`);
-                next?.focus();
+                wrap.querySelector(`[data-row="${ri + 1}"][data-col="${ci}"]`)?.focus();
               } else if (e.key === "Escape") {
                 div.textContent = originalData[ri]?.[ci] ?? "";
                 div.classList.remove("is-dirty");
@@ -426,20 +277,53 @@
           if (tr) { tr.classList.add("sheet-row--selected"); selectedRow = ri; }
         }
 
-        // ── Load from server ─────────────────────────────────────────────
+        // ── Render table ──────────────────────────────────────────────────
+        function renderTable(headers, rows) {
+          currentHeaders = headers;
+          originalData   = rows.map(r => [...r]);
+
+          const table = document.createElement("table");
+          table.className = "sheet-table";
+
+          const thead = document.createElement("thead");
+          const htr   = document.createElement("tr");
+          const rnTh  = document.createElement("th");
+          rnTh.textContent = "#";
+          htr.appendChild(rnTh);
+          headers.forEach(h => {
+            const th = document.createElement("th");
+            th.textContent = h;
+            htr.appendChild(th);
+          });
+          thead.appendChild(htr);
+          table.appendChild(thead);
+
+          const tbody = document.createElement("tbody");
+          rows.forEach((row, ri) => tbody.appendChild(buildRow(ri, row, headers.length)));
+          table.appendChild(tbody);
+
+          wrap.innerHTML = "";
+          wrap.appendChild(table);
+          clearDirty();
+          selectedRow = -1;
+        }
+
+        // ── Load from server ──────────────────────────────────────────────
         async function loadSheet(type) {
           fileLabel.textContent = "Загрузка…";
+          currentFilename = "";
           wrap.innerHTML = "";
           try {
-            const res  = await fetch(`/editor/${JOB_ID}/${type}`, { headers: { "Accept": "application/json" } });
+            const res  = await fetch(`/editor/${JOB_ID}/${type}`, { headers: { Accept: "application/json" } });
             const data = await res.json();
             if (data.error) throw new Error(data.error);
-            if (!data.headers.length) {
+            if (!data.headers || !data.headers.length) {
               wrap.innerHTML = `<div class="sheet-empty">CSV-файл пуст или не найден.</div>`;
               fileLabel.textContent = "Нет файла";
               return;
             }
-            fileLabel.textContent = data.filename ?? type.toUpperCase();
+            currentFilename = data.filename ?? type.toUpperCase();
+            fileLabel.textContent = currentFilename;
             renderTable(data.headers, data.rows);
           } catch (err) {
             wrap.innerHTML = `<div class="sheet-empty">Ошибка загрузки: ${err.message}</div>`;
@@ -447,7 +331,7 @@
           }
         }
 
-        // ── Save to server ───────────────────────────────────────────────
+        // ── Save to server ────────────────────────────────────────────────
         saveBtn.addEventListener("click", async () => {
           saveBtn.disabled = true;
           saveBtn.textContent = "Сохраняем…";
@@ -455,23 +339,32 @@
             const rows = collectRows();
             const res  = await fetch(`/editor/${JOB_ID}/${currentType}`, {
               method: "POST",
-              headers: { "Content-Type": "application/json", "Accept": "application/json" },
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
               body: JSON.stringify({ headers: currentHeaders, rows }),
             });
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.error || "Ошибка сохранения");
             originalData = rows.map(r => [...r]);
             clearDirty();
-            window.showToast?.(`Сохранено: ${data.rows_saved} строк — ${fileLabel.textContent}`, "success");
+            window.showToast(`Сохранено: ${data.rows_saved} строк — ${fileLabel.textContent}`, "success");
           } catch (err) {
-            window.showToast?.(`Ошибка: ${err.message}`, "error");
+            window.showToast(`Ошибка: ${err.message}`, "error");
           } finally {
             saveBtn.disabled = false;
             saveBtn.textContent = "💾 Сохранить";
           }
         });
 
-        // ── Add row ──────────────────────────────────────────────────────
+        // ── Download current CSV ──────────────────────────────────────────
+        dlBtn.addEventListener("click", () => {
+          if (!currentFilename) { window.showToast("Файл ещё не загружен.", "info"); return; }
+          const a = document.createElement("a");
+          a.href = `/download/${JOB_ID}/${encodeURIComponent(currentFilename)}`;
+          a.download = currentFilename;
+          a.click();
+        });
+
+        // ── Add / delete rows ─────────────────────────────────────────────
         addRowBtn.addEventListener("click", () => {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return;
@@ -480,19 +373,16 @@
           originalData.push(emptyRow);
           const tr = buildRow(ri, emptyRow, currentHeaders.length);
           tbody.appendChild(tr);
-          tr.querySelector(".sheet-cell")?.focus();
-          markDirty(tr.querySelector(".sheet-cell"));
-          tr.querySelector(".sheet-rownum").textContent = ri + 1;
+          const firstCell = tr.querySelector(".sheet-cell");
+          if (firstCell) { markDirty(firstCell); firstCell.focus(); }
         });
 
-        // ── Delete selected row ──────────────────────────────────────────
         delRowBtn.addEventListener("click", () => {
-          if (selectedRow < 0) { window.showToast?.("Выберите строку (кликните на номер строки)", "info"); return; }
+          if (selectedRow < 0) { window.showToast("Кликните на номер строки для выбора.", "info"); return; }
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return;
           const tr = tbody.querySelector(`tr[data-row-index="${selectedRow}"]`);
           if (tr) { tr.remove(); originalData.splice(selectedRow, 1); }
-          // Renumber remaining rows
           Array.from(tbody.rows).forEach((row, i) => {
             row.dataset.rowIndex = i;
             const rn = row.querySelector(".sheet-rownum");
@@ -515,42 +405,53 @@
           });
         });
 
-        // Initial load
-        loadSheet(currentType);
-      })();
-    </script>
+        // ── Save-template modal ───────────────────────────────────────────
+        if (saveTplBtn) {
+          const modal     = document.getElementById("tpl-modal");
+          const nameInput = document.getElementById("tpl-name-input");
+          const cancelBtn = document.getElementById("tpl-cancel");
+          const confirmBtn= document.getElementById("tpl-confirm");
 
-    <script>
-      (() => {
-        const editButtons = Array.from(document.querySelectorAll("[data-edit-rule]"));
-        const cancelButtons = Array.from(document.querySelectorAll("[data-cancel-rule]"));
-
-        function toggleRuleForm(ruleId, visible) {
-          const row = document.querySelector(`[data-rule-form="${ruleId}"]`);
-          if (!row) {
-            return;
-          }
-          row.hidden = !visible;
-          row.classList.toggle("is-hidden", !visible);
+          saveTplBtn.addEventListener("click", () => {
+            nameInput.value = "";
+            modal.hidden = false;
+            modal.classList.remove("is-hidden");
+            nameInput.focus();
+          });
+          cancelBtn.addEventListener("click", () => {
+            modal.hidden = true;
+            modal.classList.add("is-hidden");
+          });
+          modal.addEventListener("click", e => {
+            if (e.target === modal) { modal.hidden = true; modal.classList.add("is-hidden"); }
+          });
+          confirmBtn.addEventListener("click", async () => {
+            const name = nameInput.value.trim();
+            if (!name) { nameInput.focus(); return; }
+            confirmBtn.disabled = true;
+            confirmBtn.textContent = "Сохраняем…";
+            try {
+              const res  = await fetch(`/save-job-template/${JOB_ID}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name }),
+              });
+              const data = await res.json();
+              if (!res.ok || data.error) throw new Error(data.error || "Ошибка");
+              modal.hidden = true;
+              modal.classList.add("is-hidden");
+              window.showToast(`Шаблон «${data.name}» сохранён и доступен при загрузке следующего документа.`, "success", 6000);
+            } catch (err) {
+              window.showToast(`Ошибка: ${err.message}`, "error");
+            } finally {
+              confirmBtn.disabled = false;
+              confirmBtn.textContent = "Сохранить";
+            }
+          });
         }
 
-        editButtons.forEach((button) => {
-          button.addEventListener("click", () => {
-            const ruleId = button.getAttribute("data-edit-rule");
-            if (ruleId) {
-              toggleRuleForm(ruleId, true);
-            }
-          });
-        });
-
-        cancelButtons.forEach((button) => {
-          button.addEventListener("click", () => {
-            const ruleId = button.getAttribute("data-cancel-rule");
-            if (ruleId) {
-              toggleRuleForm(ruleId, false);
-            }
-          });
-        });
+        // Initial load
+        loadSheet(currentType);
       })();
     </script>
   </body>
