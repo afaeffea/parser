@@ -395,25 +395,20 @@ class ParserAdaptationAnalyzer:
 
         if progress_callback:
             progress_callback("llm_requesting_analysis")
-        response, used_temperature = self._create_analysis_response(
-            client=client,
-            prompt_text=build_analysis_prompt(local_parse_summary, page_count, aircraft_type),
-            file_id=file_id,
-        )
 
-        if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
-            if progress_callback:
-                progress_callback("llm_waiting_for_result")
-            _log("Модель обрабатывает документ. Ожидаю результат…")
-            response = self._wait_for_response(client, response.id, progress_callback=progress_callback, log_callback=log_callback)
+        api_payload = self._build_base_payload(
+            build_analysis_prompt(local_parse_summary, page_count, aircraft_type),
+            file_id,
+            "parser_adaptation_report",
+            ANALYSIS_SCHEMA,
+        )
+        response = self._run_call(client, api_payload, log_callback=log_callback, progress_callback=progress_callback)
 
         _log("Анализ завершён. Обрабатываю результаты…")
         payload = json.loads(extract_response_text(response))
         payload["analysis_meta"] = {
             "model": self.model,
             "reasoning_effort": self.reasoning_effort,
-            "temperature_requested": self.temperature,
-            "temperature_applied": used_temperature,
             "page_limit": page_count,
             "source_pdf": pdf_path.name,
             "excerpt_pdf": excerpt_path.name,
@@ -437,11 +432,16 @@ class ParserAdaptationAnalyzer:
             uploaded = client.files.create(file=handle, purpose="user_data")
         return uploaded.id
 
-    def _create_analysis_response(self, client: Any, prompt_text: str, file_id: str) -> tuple[Any, float | None]:
-        request_payload = {
+    def _build_base_payload(
+        self,
+        prompt_text: str,
+        file_id: str,
+        schema_name: str,
+        schema: dict,
+    ) -> dict:
+        payload: dict[str, Any] = {
             "model": self.model,
-            "reasoning": {"effort": self.reasoning_effort},
-            "background": self.background,
+            "reasoning": {"effort": self.reasoning_effort, "summary": "detailed"},
             "input": [
                 {
                     "role": "user",
@@ -454,27 +454,63 @@ class ParserAdaptationAnalyzer:
             "text": {
                 "format": {
                     "type": "json_schema",
-                    "name": "parser_adaptation_report",
-                    "schema": ANALYSIS_SCHEMA,
+                    "name": schema_name,
+                    "schema": schema,
                     "strict": True,
                 }
             },
         }
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
+        return payload
 
-        used_temperature = self.temperature
-        if used_temperature is not None:
-            request_payload["temperature"] = used_temperature
+    def _run_call(
+        self,
+        client: Any,
+        payload: dict,
+        log_callback: Callable[[dict], None] | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> Any:
+        """
+        Execute an API call in streaming mode so that reasoning summary
+        deltas are forwarded to log_callback in real-time.
+        Falls back to background polling when streaming is unavailable.
+        """
+        streaming_payload = {k: v for k, v in payload.items() if k != "background"}
+        streaming_payload["stream"] = True
+
+        def _try_temperature(temp_payload: dict) -> Any:
+            try:
+                with client.responses.stream(**temp_payload) as stream:
+                    for event in stream:
+                        etype = getattr(event, "type", "") or ""
+                        if etype == "response.reasoning_summary_text.delta":
+                            delta = getattr(event, "delta", "") or ""
+                            if delta and log_callback:
+                                log_callback({"type": "reasoning", "text": delta})
+                        elif etype in ("response.failed", "response.incomplete"):
+                            raise RuntimeError(f"Ответ завершился с ошибкой: {etype}")
+                    return stream.get_final_response()
+            except AttributeError:
+                # SDK version without .stream() — fall back to non-streaming
+                response = client.responses.create(**{**temp_payload, "stream": False, "background": self.background})
+                if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
+                    if progress_callback:
+                        progress_callback("llm_waiting_for_result")
+                    if log_callback:
+                        log_callback({"type": "step", "text": "Ожидаю ответ модели (streaming недоступен)…"})
+                    return self._poll_response(client, response.id, progress_callback, log_callback)
+                return response
 
         try:
-            return client.responses.create(**request_payload), used_temperature
+            return _try_temperature(streaming_payload)
         except Exception as exc:
-            if used_temperature is None or not should_retry_without_temperature(exc):
+            if self.temperature is None or not should_retry_without_temperature(exc):
                 raise
+            no_temp = {k: v for k, v in streaming_payload.items() if k != "temperature"}
+            return _try_temperature(no_temp)
 
-        request_payload.pop("temperature", None)
-        return client.responses.create(**request_payload), None
-
-    def _wait_for_response(
+    def _poll_response(
         self,
         client: Any,
         response_id: str,
@@ -489,15 +525,15 @@ class ParserAdaptationAnalyzer:
             if status in (None, "completed"):
                 return response
             if status in {"failed", "cancelled", "incomplete"}:
-                raise RuntimeError(f"LLM-анализ завершился со статусом: {status}")
+                raise RuntimeError(f"LLM завершился со статусом: {status}")
             if progress_callback:
                 progress_callback("llm_waiting_for_result")
             poll_num += 1
             if log_callback and poll_num % 3 == 1:
                 elapsed = int(time.time() - (deadline - self.timeout_sec))
-                log_callback({"type": "step", "text": f"GPT-5.4 думает… прошло {elapsed} сек."})
+                log_callback({"type": "step", "text": f"Жду ответ… {elapsed} сек."})
             time.sleep(self.poll_interval_sec)
-        raise TimeoutError(f"LLM-анализ не завершился за {self.timeout_sec} секунд.")
+        raise TimeoutError(f"LLM не завершился за {self.timeout_sec} секунд.")
 
     def extract_work_items(
         self,
@@ -609,54 +645,19 @@ class ParserAdaptationAnalyzer:
         if progress_callback:
             progress_callback("llm_requesting_analysis")
 
-        prompt_text = build_unified_prompt(local_parse_summary, page_count, aircraft_type)
-        request_payload: dict[str, Any] = {
-            "model": self.model,
-            "reasoning": {"effort": self.reasoning_effort},
-            "background": self.background,
-            "input": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "input_text", "text": prompt_text},
-                        {"type": "input_file", "file_id": file_id},
-                    ],
-                }
-            ],
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": "fim_unified_analysis",
-                    "schema": UNIFIED_SCHEMA,
-                    "strict": True,
-                }
-            },
-        }
-        used_temperature = self.temperature
-        if used_temperature is not None:
-            request_payload["temperature"] = used_temperature
-
-        try:
-            response = client.responses.create(**request_payload)
-        except Exception as exc:
-            if used_temperature is None or not should_retry_without_temperature(exc):
-                raise
-            request_payload.pop("temperature", None)
-            response = client.responses.create(**request_payload)
-
-        if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
-            if progress_callback:
-                progress_callback("llm_waiting_for_result")
-            _log("Модель обрабатывает документ. Ожидаю результат…")
-            response = self._wait_for_response(client, response.id, progress_callback=progress_callback, log_callback=log_callback)
+        api_payload = self._build_base_payload(
+            build_unified_prompt(local_parse_summary, page_count, aircraft_type),
+            file_id,
+            "fim_unified_analysis",
+            UNIFIED_SCHEMA,
+        )
+        response = self._run_call(client, api_payload, log_callback=log_callback, progress_callback=progress_callback)
 
         _log("Анализ и извлечение завершены. Формирую CSV…")
         payload = json.loads(extract_response_text(response))
         payload["analysis_meta"] = {
             "model": self.model,
             "reasoning_effort": self.reasoning_effort,
-            "temperature_requested": self.temperature,
-            "temperature_applied": used_temperature,
             "page_limit": page_count,
             "source_pdf": pdf_path.name,
             "excerpt_pdf": excerpt_path.name,

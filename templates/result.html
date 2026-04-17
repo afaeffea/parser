@@ -108,7 +108,12 @@
         <div class="downloads-block" style="margin-top:2rem">
           <div class="section-subhead">
             <h2>Файлы результата</h2>
-            <a class="inline-link" href="{{ url_for('index') }}#documents">К документам</a>
+            <div style="display:flex;gap:1rem;align-items:center">
+              {% if metadata.get('llm_analysis_enabled') %}
+              <a class="inline-link" href="{{ url_for('llm_chat_log', job_id=job_id) }}" target="_blank">Просмотр рассуждений LLM</a>
+              {% endif %}
+              <a class="inline-link" href="{{ url_for('index') }}#documents">К документам</a>
+            </div>
           </div>
           <div class="downloads-grid">
             {% for filename in files %}

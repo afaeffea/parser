@@ -590,15 +590,29 @@
           llmChat.classList.remove("is-hidden");
           llmChatLog.innerHTML = "";
 
+          let reasoningBubble = null;  // current streaming reasoning bubble
+
           if (_llmEs) _llmEs.close();
           _llmEs = new EventSource(`/llm-stream/${jobId}`);
           _llmEs.onmessage = (e) => {
             try {
               const msg = JSON.parse(e.data);
-              if (msg.type === "done") { _llmEs.close(); return; }
-              if (msg.type === "step" && msg.text) {
+              if (msg.type === "done") { _llmEs.close(); reasoningBubble = null; return; }
+
+              if (msg.type === "reasoning" && msg.text) {
+                // Append to the current reasoning bubble (streaming text)
+                if (!reasoningBubble) {
+                  reasoningBubble = document.createElement("div");
+                  reasoningBubble.className = "llm-bubble llm-bubble--reasoning";
+                  llmChatLog.appendChild(reasoningBubble);
+                }
+                reasoningBubble.textContent += msg.text;
+                llmChatLog.scrollTop = llmChatLog.scrollHeight;
+              } else if (msg.type === "step" && msg.text) {
+                // Stage message — new bubble, reset reasoning bubble
+                reasoningBubble = null;
                 const bubble = document.createElement("div");
-                bubble.className = "llm-bubble";
+                bubble.className = "llm-bubble llm-bubble--step";
                 bubble.textContent = msg.text;
                 llmChatLog.appendChild(bubble);
                 llmChatLog.scrollTop = llmChatLog.scrollHeight;

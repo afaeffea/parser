@@ -1114,12 +1114,22 @@ textarea {
   align-self: flex-start;
   max-width: 92%;
   padding: 0.5rem 0.85rem;
-  background: var(--blue-soft);
-  color: var(--navy);
   border-radius: 0 12px 12px 12px;
   font-size: 0.85rem;
-  line-height: 1.45;
+  line-height: 1.55;
   animation: bubble-in 0.2s ease;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.llm-bubble--step {
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.78rem;
+}
+.llm-bubble--reasoning {
+  background: var(--blue-soft);
+  color: var(--navy);
 }
 @keyframes bubble-in {
   from { opacity: 0; transform: translateY(6px); }

@@ -309,6 +309,15 @@ def csv_editor_save(job_id: str, file_type: str):
     return jsonify({"ok": True, "rows_saved": len(payload["rows"])})
 
 
+@app.get("/llm-chat/<job_id>")
+def llm_chat_log(job_id: str):
+    """Return saved LLM reasoning/chat log as plain text."""
+    chat_path = GENERATED_DIR / job_id / "llm_chat.txt"
+    if not chat_path.exists():
+        abort(404)
+    return send_file(chat_path, mimetype="text/plain; charset=utf-8", as_attachment=False, download_name="llm_chat.txt")
+
+
 @app.post("/save-job-template/<job_id>")
 def save_job_template(job_id: str):
     """Save the LLM-adapted profile from a completed job as a named reusable template."""
@@ -344,32 +353,37 @@ def save_job_template(job_id: str):
 
 @app.get("/llm-stream/<job_id>")
 def llm_stream(job_id: str):
-    """SSE endpoint — streams llm_log.jsonl lines as they are written by the worker."""
+    """SSE endpoint — bridges the worker's llm_log queue to the browser in real-time."""
     job_dir = GENERATED_DIR / job_id
     if not job_dir.exists():
         abort(404)
 
+    # Also replay any entries already written (handles page-refresh mid-job)
     log_path = job_dir / "llm_log.jsonl"
+    existing: list[str] = []
+    if log_path.exists():
+        existing = [l.strip() for l in log_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    llm_q = _get_llm_queue(job_id)
 
     def generate():
         import time as _t
-        seen = 0
+        # Replay history
+        for line in existing:
+            yield f"data: {line}\n\n"
+
         deadline = _t.time() + 700
         while _t.time() < deadline:
-            if log_path.exists():
-                lines = log_path.read_text(encoding="utf-8").splitlines()
-                for line in lines[seen:]:
-                    line = line.strip()
-                    if line:
-                        yield f"data: {line}\n\n"
-                seen = len(lines) if log_path.exists() else seen
-
-            meta = load_job_metadata(job_dir)
-            status = str(meta.get("status") or "")
-            if status in ("completed", "failed"):
-                yield f"data: {json.dumps({'type': 'done', 'status': status})}\n\n"
-                return
-            _t.sleep(0.8)
+            try:
+                entry = llm_q.get(timeout=1.5)
+                yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                if entry.get("type") == "done":
+                    return
+            except queue.Empty:
+                meta = load_job_metadata(job_dir)
+                if str(meta.get("status") or "") in ("completed", "failed"):
+                    yield f"data: {json.dumps({'type': 'done', 'status': meta.get('status')})}\n\n"
+                    return
 
     return app.response_class(
         generate(),
@@ -557,11 +571,25 @@ def process_job(
             analyzer = ParserAdaptationAnalyzer()
             local_summary = build_local_parse_summary(pdf_path.name, work_items, parse_error or None)
             cb = lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key))
-            log_path = job_dir / "llm_log.jsonl"
+            log_path  = job_dir / "llm_log.jsonl"
+            chat_path = job_dir / "llm_chat.txt"
+            llm_q     = _get_llm_queue(job_id)
 
             def llm_log(entry: dict[str, Any]) -> None:
+                line = json.dumps(entry, ensure_ascii=False)
                 with log_path.open("a", encoding="utf-8") as _fh:
-                    _fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    _fh.write(line + "\n")
+                # Also write human-readable text to chat log
+                if entry.get("type") in ("reasoning", "step") and entry.get("text"):
+                    with chat_path.open("a", encoding="utf-8") as _cfh:
+                        _cfh.write(entry["text"])
+                        if entry.get("type") == "step":
+                            _cfh.write("\n")
+                # Push to real-time queue for SSE
+                try:
+                    llm_q.put_nowait(entry)
+                except Exception:
+                    pass
 
             if llm_extraction_needed:
                 # ── Single unified call: analysis + extraction ───────────────
@@ -665,6 +693,7 @@ def process_job(
         }
     )
     save_job_metadata(job_dir, metadata)
+    _close_llm_queue(job_id, "completed")
     update_document_record(
         job_id,
         status="completed",
@@ -689,6 +718,25 @@ def process_job(
 # ── Background job queue ─────────────────────────────────────────────────────
 # A single worker thread drains the queue sequentially, which prevents
 # concurrent SQLite writes and avoids resource contention under load.
+
+# Per-job queues for real-time LLM stream → SSE bridging
+_llm_queues: dict[str, "queue.Queue[dict]"] = {}
+_llm_queues_lock = threading.Lock()
+
+
+def _get_llm_queue(job_id: str) -> "queue.Queue[dict]":
+    with _llm_queues_lock:
+        if job_id not in _llm_queues:
+            _llm_queues[job_id] = queue.Queue()
+        return _llm_queues[job_id]
+
+
+def _close_llm_queue(job_id: str, status: str = "completed") -> None:
+    with _llm_queues_lock:
+        q = _llm_queues.get(job_id)
+    if q:
+        q.put({"type": "done", "status": status})
+
 
 _job_queue: queue.Queue = queue.Queue()
 _worker_thread: threading.Thread | None = None
@@ -816,6 +864,8 @@ def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any
     metadata["files"] = list_job_files(job_dir)
     save_job_metadata(job_dir, metadata)
     job_id = metadata.get("job_id")
+    if job_id:
+        _close_llm_queue(str(job_id), "failed")
     template_code = str(metadata.get("template_code") or updates.get("template_code") or "fim2022")
     if job_id:
         update_document_record(
