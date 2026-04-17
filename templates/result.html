@@ -5,6 +5,54 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>База знаний — {{ metadata.get('uploaded_filename', 'Результат обработки') }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <style>
+      #sheet-editor {
+        margin-top: 1.25rem;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+      }
+      #sheet-editor .sheet-tabs {
+        padding: .5rem .75rem 0;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface-soft);
+        border-radius: var(--radius) var(--radius) 0 0;
+      }
+      #sheet-editor .sheet-toolbar {
+        border-radius: 0;
+        border-bottom: 1px solid var(--line);
+        border-top: none;
+      }
+      #sheet-editor .sheet-wrap {
+        border-radius: 0 0 var(--radius) var(--radius);
+        border: none;
+        max-height: 60vh;
+      }
+      /* Fullscreen mode */
+      #sheet-editor.is-fullscreen {
+        position: fixed;
+        top: 0; left: 0; right: 0; bottom: 0;
+        z-index: 1000;
+        background: var(--bg-page, #f8fafd);
+        display: flex;
+        flex-direction: column;
+        border-radius: 0;
+        border: none;
+        margin: 0;
+        padding: 0;
+      }
+      #sheet-editor.is-fullscreen .sheet-tabs {
+        border-radius: 0;
+        flex-shrink: 0;
+      }
+      #sheet-editor.is-fullscreen .sheet-toolbar {
+        flex-shrink: 0;
+      }
+      #sheet-editor.is-fullscreen .sheet-wrap {
+        flex: 1;
+        max-height: none;
+        border-radius: 0;
+      }
+    </style>
   </head>
   <body class="dashboard-body">
     <header class="topbar">
@@ -82,24 +130,27 @@
           {% endif %}
         {% endif %}
 
-        <!-- ── CSV file cards ──────────────────────────────────────────── -->
-        <div class="csv-cards">
-          <button class="csv-card" data-open-editor="op">
-            <span class="csv-card__icon">📋</span>
-            <div>
-              <strong>OP — Операции</strong>
-              <span>{{ metadata.get('op_rows', 0) }} строк</span>
-            </div>
-            <span class="csv-card__arrow">↗</span>
-          </button>
-          <button class="csv-card" data-open-editor="exman">
-            <span class="csv-card__icon">🔧</span>
-            <div>
-              <strong>EXMAN — Неисправности</strong>
-              <span>{{ metadata.get('exman_rows', 0) }} строк</span>
-            </div>
-            <span class="csv-card__arrow">↗</span>
-          </button>
+        <!-- ── Inline CSV Editor ────────────────────────────────────────── -->
+        <div id="sheet-editor">
+          <div class="sheet-tabs">
+            <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
+            <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
+          </div>
+          <div class="sheet-toolbar">
+            <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
+            <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые</span>
+            <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
+            <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
+            <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
+            <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
+            {% if metadata.get('llm_analysis_enabled') %}
+            <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Шаблон</button>
+            {% endif %}
+            <button class="button button--ghost button--small" id="sheet-fullscreen" title="Полноэкранный режим">⛶</button>
+          </div>
+          <div class="sheet-wrap" id="sheet-wrap">
+            <div class="sheet-empty">Загрузка…</div>
+          </div>
         </div>
 
         <!-- ── Downloads ───────────────────────────────────────────────── -->
@@ -159,34 +210,6 @@
       </section>
     </main>
 
-    <!-- ── Fullscreen CSV editor modal ────────────────────────────────── -->
-    <div id="csv-modal" class="csv-modal is-hidden" hidden role="dialog" aria-modal="true">
-      <div class="csv-modal__inner">
-        <div class="csv-modal__header">
-          <div class="sheet-tabs csv-modal__tabs">
-            <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
-            <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
-          </div>
-          <div class="csv-modal__toolbar">
-            <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
-            <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые</span>
-            <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
-            <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
-            <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
-            <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
-            {% if metadata.get('llm_analysis_enabled') %}
-            <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Шаблон</button>
-            {% endif %}
-            <button class="button button--ghost button--small" id="csv-modal-fullscreen" title="Полноэкранный режим">⛶</button>
-            <button class="button button--ghost button--small" id="csv-modal-close" aria-label="Закрыть">✕</button>
-          </div>
-        </div>
-        <div class="sheet-wrap csv-modal__body" id="sheet-wrap">
-          <div class="sheet-empty">Нет данных</div>
-        </div>
-      </div>
-    </div>
-
     <!-- Save-template modal -->
     <div id="tpl-modal" class="modal-overlay is-hidden" hidden aria-modal="true" role="dialog">
       <div class="modal-box">
@@ -226,7 +249,7 @@
     <script>
       (() => {
         const JOB_ID     = {{ job_id | tojson }};
-        const modal      = document.getElementById("csv-modal");
+        const editor     = document.getElementById("sheet-editor");
         const tabs       = Array.from(document.querySelectorAll("[data-sheet-tab]"));
         const wrap       = document.getElementById("sheet-wrap");
         const fileLabel  = document.getElementById("sheet-filename");
@@ -236,8 +259,7 @@
         const delRowBtn  = document.getElementById("sheet-del-row");
         const dlBtn      = document.getElementById("sheet-download");
         const saveTplBtn = document.getElementById("sheet-save-tpl");
-        const closeBtn   = document.getElementById("csv-modal-close");
-        const fsBtn      = document.getElementById("csv-modal-fullscreen");
+        const fsBtn      = document.getElementById("sheet-fullscreen");
 
         let currentType     = "op";
         let currentHeaders  = [];
@@ -245,35 +267,20 @@
         let originalData    = [];
         let selectedRow     = -1;
 
-        // ── Open / close modal ────────────────────────────────────────────
-        function openModal(type) {
-          currentType = type;
-          tabs.forEach(t => t.classList.toggle("is-active", t.dataset.sheetTab === type));
-          modal.hidden = false;
-          modal.classList.remove("is-hidden");
-          document.body.style.overflow = "hidden";
-          loadSheet(type);
-        }
-        function closeModal() {
-          modal.hidden = true;
-          modal.classList.add("is-hidden");
-          modal.classList.remove("is-fullscreen");
-          document.body.style.overflow = "";
-          fsBtn.textContent = "⛶";
-          fsBtn.title = "Полноэкранный режим";
-        }
-
-        document.querySelectorAll("[data-open-editor]").forEach(btn => {
-          btn.addEventListener("click", () => openModal(btn.dataset.openEditor));
-        });
-        closeBtn.addEventListener("click", closeModal);
-        modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
-        document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
-
+        // ── Fullscreen toggle ─────────────────────────────────────────────
         fsBtn.addEventListener("click", () => {
-          const isFs = modal.classList.toggle("is-fullscreen");
+          const isFs = editor.classList.toggle("is-fullscreen");
+          document.body.style.overflow = isFs ? "hidden" : "";
           fsBtn.title = isFs ? "Свернуть" : "Полноэкранный режим";
           fsBtn.textContent = isFs ? "⊡" : "⛶";
+        });
+        document.addEventListener("keydown", e => {
+          if (e.key === "Escape" && editor.classList.contains("is-fullscreen")) {
+            editor.classList.remove("is-fullscreen");
+            document.body.style.overflow = "";
+            fsBtn.textContent = "⛶";
+            fsBtn.title = "Полноэкранный режим";
+          }
         });
 
         // ── Dirty tracking ────────────────────────────────────────────────
@@ -388,6 +395,9 @@
           }
         }
 
+        // Load the default sheet on page load
+        loadSheet("op");
+
         saveBtn.addEventListener("click", async () => {
           saveBtn.disabled = true;
           saveBtn.textContent = "Сохраняем…";
@@ -419,16 +429,25 @@
           a.click();
         });
 
+        // Insert new row after the currently selected row (or append if none selected)
         addRowBtn.addEventListener("click", () => {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return;
-          const ri = tbody.rows.length;
+          const insertAt = selectedRow >= 0 ? selectedRow + 1 : tbody.rows.length;
           const emptyRow = new Array(currentHeaders.length).fill("");
-          originalData.push(emptyRow);
-          const tr = buildRow(ri, emptyRow, currentHeaders.length);
-          tbody.appendChild(tr);
-          const firstCell = tr.querySelector(".sheet-cell");
-          if (firstCell) { markDirty(firstCell); firstCell.focus(); }
+          originalData.splice(insertAt, 0, emptyRow);
+          const tr = buildRow(insertAt, emptyRow, currentHeaders.length);
+          const refRow = tbody.rows[insertAt];
+          refRow ? tbody.insertBefore(tr, refRow) : tbody.appendChild(tr);
+          // Renumber all rows after insertion
+          Array.from(tbody.rows).forEach((row, i) => {
+            row.dataset.rowIndex = i;
+            const rn = row.querySelector(".sheet-rownum");
+            if (rn) rn.textContent = i + 1;
+            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
+          });
+          tr.querySelector(".sheet-cell")?.focus();
+          markDirty(tr.querySelector(".sheet-cell") || tr.firstChild);
         });
 
         delRowBtn.addEventListener("click", () => {
