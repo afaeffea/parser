@@ -221,10 +221,11 @@ def result(job_id: str):
         abort(404)
 
     metadata = load_job_metadata(job_dir)
-    _hidden_suffixes = {".pdf", ".md", ".zip", ".json"}
+    _hidden_names = {"llm_log.jsonl", "llm_chat.txt"}
+    _hidden_suffixes = {".pdf", ".zip"}
     files = [
         f for f in list_job_files(job_dir)
-        if not any(f.endswith(s) for s in _hidden_suffixes)
+        if f not in _hidden_names and not any(f.endswith(s) for s in _hidden_suffixes)
     ]
     return render_template(
         "result.html",

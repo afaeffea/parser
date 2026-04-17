@@ -177,6 +177,7 @@
             {% if metadata.get('llm_analysis_enabled') %}
             <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Шаблон</button>
             {% endif %}
+            <button class="button button--ghost button--small" id="csv-modal-fullscreen" title="Полноэкранный режим">⛶</button>
             <button class="button button--ghost button--small" id="csv-modal-close" aria-label="Закрыть">✕</button>
           </div>
         </div>
@@ -236,6 +237,7 @@
         const dlBtn      = document.getElementById("sheet-download");
         const saveTplBtn = document.getElementById("sheet-save-tpl");
         const closeBtn   = document.getElementById("csv-modal-close");
+        const fsBtn      = document.getElementById("csv-modal-fullscreen");
 
         let currentType     = "op";
         let currentHeaders  = [];
@@ -255,7 +257,10 @@
         function closeModal() {
           modal.hidden = true;
           modal.classList.add("is-hidden");
+          modal.classList.remove("is-fullscreen");
           document.body.style.overflow = "";
+          fsBtn.textContent = "⛶";
+          fsBtn.title = "Полноэкранный режим";
         }
 
         document.querySelectorAll("[data-open-editor]").forEach(btn => {
@@ -264,6 +269,12 @@
         closeBtn.addEventListener("click", closeModal);
         modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
         document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+
+        fsBtn.addEventListener("click", () => {
+          const isFs = modal.classList.toggle("is-fullscreen");
+          fsBtn.title = isFs ? "Свернуть" : "Полноэкранный режим";
+          fsBtn.textContent = isFs ? "⊡" : "⛶";
+        });
 
         // ── Dirty tracking ────────────────────────────────────────────────
         function markDirty(cell) {

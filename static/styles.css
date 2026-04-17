@@ -1165,26 +1165,48 @@ textarea {
 .csv-card span   { font-size: 0.8rem;  color: var(--muted); }
 .csv-card__arrow { font-size: 1.2rem; color: var(--blue); }
 
-/* ── Fullscreen CSV modal ─────────────────────────────────────────────────── */
+/* ── CSV modal (preview + optional fullscreen) ───────────────────────────── */
 .csv-modal {
   position: fixed;
   inset: 0;
-  background: var(--bg);
+  background: rgba(20, 52, 95, 0.5);
   z-index: 2000;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
 }
 .csv-modal.is-hidden { display: none; }
+
 .csv-modal__inner {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  width: 100%;
+  max-width: 1100px;
+  height: 80vh;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
 }
+
+/* Fullscreen mode — triggered by JS adding .is-fullscreen */
+.csv-modal.is-fullscreen {
+  padding: 0;
+  background: var(--bg);
+}
+.csv-modal.is-fullscreen .csv-modal__inner {
+  max-width: 100%;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .csv-modal__header {
   display: flex;
   align-items: center;
-  gap: 1rem;
-  padding: 0.6rem 1rem;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
   background: var(--surface);
   border-bottom: 1.5px solid var(--line);
   flex-wrap: wrap;
@@ -1193,7 +1215,7 @@ textarea {
 .csv-modal__toolbar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.4rem;
   flex-wrap: wrap;
   margin-left: auto;
 }
