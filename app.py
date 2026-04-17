@@ -83,6 +83,19 @@ app = Flask(__name__)
 parser = Fim2010Parser()
 
 
+@app.template_filter("pluralize")
+def pluralize_filter(n: int, one: str, few: str, many: str) -> str:
+    n = abs(int(n))
+    if 11 <= n % 100 <= 19:
+        return many
+    r = n % 10
+    if r == 1:
+        return one
+    if 2 <= r <= 4:
+        return few
+    return many
+
+
 @app.get("/")
 def index():
     return render_template(
@@ -207,7 +220,11 @@ def result(job_id: str):
         abort(404)
 
     metadata = load_job_metadata(job_dir)
-    files = list_job_files(job_dir)
+    _hidden_suffixes = {".pdf", ".md", ".zip", ".json"}
+    files = [
+        f for f in list_job_files(job_dir)
+        if not any(f.endswith(s) for s in _hidden_suffixes)
+    ]
     return render_template(
         "result.html",
         job_id=job_id,
