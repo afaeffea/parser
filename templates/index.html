@@ -251,6 +251,15 @@
             </p>
           </div>
 
+          <!-- LLM chat log — visible only when LLM profile is selected -->
+          <div class="llm-chat is-hidden" id="llm-chat" hidden>
+            <div class="llm-chat__header">
+              <span class="llm-chat__dot"></span>
+              <span>GPT-5.4 · reasoning</span>
+            </div>
+            <div class="llm-chat__log" id="llm-chat-log"></div>
+          </div>
+
           <p class="form-error{% if not error %} is-hidden{% endif %}" data-form-error {% if not error %}hidden{% endif %}>
             {{ error or "" }}
           </p>
@@ -570,6 +579,35 @@
           });
         }
 
+        // ── LLM chat ─────────────────────────────────────────────────────
+        const llmChat    = document.getElementById("llm-chat");
+        const llmChatLog = document.getElementById("llm-chat-log");
+        let _llmEs = null;
+
+        function startLlmChat(jobId) {
+          if (!llmChat || !llmChatLog || !jobId) return;
+          llmChat.hidden = false;
+          llmChat.classList.remove("is-hidden");
+          llmChatLog.innerHTML = "";
+
+          if (_llmEs) _llmEs.close();
+          _llmEs = new EventSource(`/llm-stream/${jobId}`);
+          _llmEs.onmessage = (e) => {
+            try {
+              const msg = JSON.parse(e.data);
+              if (msg.type === "done") { _llmEs.close(); return; }
+              if (msg.type === "step" && msg.text) {
+                const bubble = document.createElement("div");
+                bubble.className = "llm-bubble";
+                bubble.textContent = msg.text;
+                llmChatLog.appendChild(bubble);
+                llmChatLog.scrollTop = llmChatLog.scrollHeight;
+              }
+            } catch (_) {}
+          };
+          _llmEs.onerror = () => _llmEs.close();
+        }
+
         function stopPolling() {
           if (!pollTimer) {
             return;
@@ -727,6 +765,11 @@
             const payload = await response.json();
             paintProgress(6, "PDF сохранен на сервере", 0);
             pollJob(payload.status_url, payload.redirect_url);
+
+            // Start LLM chat stream if LLM profile was selected
+            if (hiddenLlmFlag && hiddenLlmFlag.value === "on") {
+              startLlmChat(payload.job_id);
+            }
           } catch (error) {
             stopPolling();
             resetBusyState();

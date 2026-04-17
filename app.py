@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime
@@ -341,6 +342,42 @@ def save_job_template(job_id: str):
     return jsonify({"ok": True, "code": code, "name": name})
 
 
+@app.get("/llm-stream/<job_id>")
+def llm_stream(job_id: str):
+    """SSE endpoint — streams llm_log.jsonl lines as they are written by the worker."""
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        abort(404)
+
+    log_path = job_dir / "llm_log.jsonl"
+
+    def generate():
+        import time as _t
+        seen = 0
+        deadline = _t.time() + 700
+        while _t.time() < deadline:
+            if log_path.exists():
+                lines = log_path.read_text(encoding="utf-8").splitlines()
+                for line in lines[seen:]:
+                    line = line.strip()
+                    if line:
+                        yield f"data: {line}\n\n"
+                seen = len(lines) if log_path.exists() else seen
+
+            meta = load_job_metadata(job_dir)
+            status = str(meta.get("status") or "")
+            if status in ("completed", "failed"):
+                yield f"data: {json.dumps({'type': 'done', 'status': status})}\n\n"
+                return
+            _t.sleep(0.8)
+
+    return app.response_class(
+        generate(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/templates/<template_code>/update")
 def update_template(template_code: str):
     name = str(request.form.get("name") or "").strip()
@@ -520,6 +557,11 @@ def process_job(
             analyzer = ParserAdaptationAnalyzer()
             local_summary = build_local_parse_summary(pdf_path.name, work_items, parse_error or None)
             cb = lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key))
+            log_path = job_dir / "llm_log.jsonl"
+
+            def llm_log(entry: dict[str, Any]) -> None:
+                with log_path.open("a", encoding="utf-8") as _fh:
+                    _fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
             if llm_extraction_needed:
                 # ── Single unified call: analysis + extraction ───────────────
@@ -530,6 +572,7 @@ def process_job(
                         local_parse_summary=local_summary,
                         aircraft_type=aircraft_type,
                         progress_callback=cb,
+                        log_callback=llm_log,
                     )
                     if llm_items:
                         update_job_metadata(job_dir, **stage_fields("writing_csv"))
@@ -554,6 +597,7 @@ def process_job(
                         local_parse_summary=local_summary,
                         aircraft_type=aircraft_type,
                         progress_callback=cb,
+                        log_callback=llm_log,
                     )
                     write_analysis_artifacts(job_dir, report)
                     analysis_summary = report.get("summary", "")

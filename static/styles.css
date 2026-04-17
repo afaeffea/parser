@@ -1072,6 +1072,60 @@ textarea {
   .sheet-cell.is-dirty { background: #2a2005; }
 }
 
+/* ── LLM chat log ────────────────────────────────────────────────────────── */
+.llm-chat {
+  margin-top: 1.25rem;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.llm-chat__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 1rem;
+  background: var(--navy);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.llm-chat__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4ade80;
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.3; }
+}
+.llm-chat__log {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.llm-bubble {
+  align-self: flex-start;
+  max-width: 92%;
+  padding: 0.5rem 0.85rem;
+  background: var(--blue-soft);
+  color: var(--navy);
+  border-radius: 0 12px 12px 12px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  animation: bubble-in 0.2s ease;
+}
+@keyframes bubble-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
 /* ── Profile select ──────────────────────────────────────────────────────── */
 .field-select {
   width: 100%;

@@ -370,19 +370,28 @@ class ParserAdaptationAnalyzer:
         local_parse_summary: dict[str, Any],
         aircraft_type: str = "",
         progress_callback: Callable[[str], None] | None = None,
+        log_callback: Callable[[dict], None] | None = None,
     ) -> dict[str, Any]:
+        def _log(text: str) -> None:
+            if log_callback:
+                log_callback({"type": "step", "text": text})
+
         if progress_callback:
             progress_callback("llm_extracting_excerpt")
+        _log("Ищу страницы с заданиями в PDF…")
         excerpt_path, page_count = extract_relevant_pages(
             pdf_path,
             job_dir / ANALYSIS_EXCERPT_PDF,
             self.page_limit,
         )
+        _log(f"Найдено {page_count} страниц для анализа.")
 
         client = self._build_client()
         if progress_callback:
             progress_callback("llm_uploading_excerpt")
+        _log("Загружаю фрагмент документа в OpenAI…")
         file_id = self._upload_pdf_excerpt(client, excerpt_path)
+        _log("Документ загружен. Запускаю GPT-5.4 reasoning-анализ…")
 
         if progress_callback:
             progress_callback("llm_requesting_analysis")
@@ -395,8 +404,10 @@ class ParserAdaptationAnalyzer:
         if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
             if progress_callback:
                 progress_callback("llm_waiting_for_result")
-            response = self._wait_for_response(client, response.id, progress_callback=progress_callback)
+            _log("Модель обрабатывает документ. Ожидаю результат…")
+            response = self._wait_for_response(client, response.id, progress_callback=progress_callback, log_callback=log_callback)
 
+        _log("Анализ завершён. Обрабатываю результаты…")
         payload = json.loads(extract_response_text(response))
         payload["analysis_meta"] = {
             "model": self.model,
@@ -468,8 +479,10 @@ class ParserAdaptationAnalyzer:
         client: Any,
         response_id: str,
         progress_callback: Callable[[str], None] | None = None,
+        log_callback: Callable[[dict], None] | None = None,
     ) -> Any:
         deadline = time.time() + self.timeout_sec
+        poll_num = 0
         while time.time() < deadline:
             response = client.responses.retrieve(response_id)
             status = getattr(response, "status", None)
@@ -479,6 +492,10 @@ class ParserAdaptationAnalyzer:
                 raise RuntimeError(f"LLM-анализ завершился со статусом: {status}")
             if progress_callback:
                 progress_callback("llm_waiting_for_result")
+            poll_num += 1
+            if log_callback and poll_num % 3 == 1:
+                elapsed = int(time.time() - (deadline - self.timeout_sec))
+                log_callback({"type": "step", "text": f"GPT-5.4 думает… прошло {elapsed} сек."})
             time.sleep(self.poll_interval_sec)
         raise TimeoutError(f"LLM-анализ не завершился за {self.timeout_sec} секунд.")
 
@@ -559,6 +576,7 @@ class ParserAdaptationAnalyzer:
         local_parse_summary: dict[str, Any],
         aircraft_type: str = "",
         progress_callback: Callable[[str], None] | None = None,
+        log_callback: Callable[[dict], None] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """
         Single LLM call that returns both the structural analysis report and
@@ -567,18 +585,26 @@ class ParserAdaptationAnalyzer:
 
         Returns: (analysis_report_dict, work_items_list)
         """
+        def _log(text: str) -> None:
+            if log_callback:
+                log_callback({"type": "step", "text": text})
+
         if progress_callback:
             progress_callback("llm_extracting_excerpt")
+        _log("Ищу страницы с заданиями в PDF…")
         excerpt_path, page_count = extract_relevant_pages(
             pdf_path,
             job_dir / ANALYSIS_EXCERPT_PDF,
             self.page_limit,
         )
+        _log(f"Найдено {page_count} страниц для анализа.")
 
         client = self._build_client()
         if progress_callback:
             progress_callback("llm_uploading_excerpt")
+        _log("Загружаю фрагмент документа в OpenAI…")
         file_id = self._upload_pdf_excerpt(client, excerpt_path)
+        _log("Документ загружен. Запускаю единый reasoning-анализ и извлечение…")
 
         if progress_callback:
             progress_callback("llm_requesting_analysis")
@@ -621,8 +647,10 @@ class ParserAdaptationAnalyzer:
         if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
             if progress_callback:
                 progress_callback("llm_waiting_for_result")
-            response = self._wait_for_response(client, response.id, progress_callback=progress_callback)
+            _log("Модель обрабатывает документ. Ожидаю результат…")
+            response = self._wait_for_response(client, response.id, progress_callback=progress_callback, log_callback=log_callback)
 
+        _log("Анализ и извлечение завершены. Формирую CSV…")
         payload = json.loads(extract_response_text(response))
         payload["analysis_meta"] = {
             "model": self.model,
