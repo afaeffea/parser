@@ -1136,6 +1136,75 @@ textarea {
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* ── CSV file cards (open fullscreen editor) ─────────────────────────────── */
+.csv-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.csv-card {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.1rem 1.25rem;
+  background: var(--surface);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 14px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.csv-card:hover {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(62,124,244,0.1);
+}
+.csv-card__icon { font-size: 1.6rem; }
+.csv-card div  { display: flex; flex-direction: column; gap: 0.2rem; flex: 1; }
+.csv-card strong { font-size: 0.95rem; color: var(--text); }
+.csv-card span   { font-size: 0.8rem;  color: var(--muted); }
+.csv-card__arrow { font-size: 1.2rem; color: var(--blue); }
+
+/* ── Fullscreen CSV modal ─────────────────────────────────────────────────── */
+.csv-modal {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+}
+.csv-modal.is-hidden { display: none; }
+.csv-modal__inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.csv-modal__header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 1rem;
+  background: var(--surface);
+  border-bottom: 1.5px solid var(--line);
+  flex-wrap: wrap;
+}
+.csv-modal__tabs { margin: 0; border-bottom: none; }
+.csv-modal__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.csv-modal__body {
+  flex: 1;
+  overflow: auto;
+  border-radius: 0;
+  border: none;
+  max-height: none;
+}
+
 /* ── Profile select ──────────────────────────────────────────────────────── */
 .field-select {
   width: 100%;

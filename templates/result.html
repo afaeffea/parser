@@ -82,39 +82,29 @@
           {% endif %}
         {% endif %}
 
-        <!-- ── CSV Editor ──────────────────────────────────────────────── -->
-        <div class="sheet-tabs">
-          <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
-          <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
-        </div>
-
-        <div id="sheet-editor">
-          <div class="sheet-toolbar">
-            <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
-            <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые изменения</span>
-            <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
-            <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
-            <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
-            <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
-            {% if metadata.get('llm_analysis_enabled') %}
-            <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Сохранить шаблон</button>
-            {% endif %}
-          </div>
-          <div class="sheet-wrap" id="sheet-wrap">
-            <div class="sheet-empty" id="sheet-empty">Нет данных</div>
-          </div>
-        </div>
-
-        <div class="downloads-block" style="margin-top:2rem">
-          <div class="section-subhead">
-            <h2>Файлы результата</h2>
-            <div style="display:flex;gap:1rem;align-items:center">
-              {% if metadata.get('llm_analysis_enabled') %}
-              <a class="inline-link" href="{{ url_for('llm_chat_log', job_id=job_id) }}" target="_blank">Просмотр рассуждений LLM</a>
-              {% endif %}
-              <a class="inline-link" href="{{ url_for('index') }}#documents">К документам</a>
+        <!-- ── CSV file cards ──────────────────────────────────────────── -->
+        <div class="csv-cards">
+          <button class="csv-card" data-open-editor="op">
+            <span class="csv-card__icon">📋</span>
+            <div>
+              <strong>OP — Операции</strong>
+              <span>{{ metadata.get('op_rows', 0) }} строк</span>
             </div>
-          </div>
+            <span class="csv-card__arrow">↗</span>
+          </button>
+          <button class="csv-card" data-open-editor="exman">
+            <span class="csv-card__icon">🔧</span>
+            <div>
+              <strong>EXMAN — Неисправности</strong>
+              <span>{{ metadata.get('exman_rows', 0) }} строк</span>
+            </div>
+            <span class="csv-card__arrow">↗</span>
+          </button>
+        </div>
+
+        <!-- ── Downloads ───────────────────────────────────────────────── -->
+        <div class="downloads-block" style="margin-top:1.5rem">
+          <div class="section-subhead"><h2>Файлы результата</h2></div>
           <div class="downloads-grid">
             {% for filename in files %}
             <a class="download-card" href="{{ url_for('download', job_id=job_id, filename=filename) }}">
@@ -169,6 +159,33 @@
       </section>
     </main>
 
+    <!-- ── Fullscreen CSV editor modal ────────────────────────────────── -->
+    <div id="csv-modal" class="csv-modal is-hidden" hidden role="dialog" aria-modal="true">
+      <div class="csv-modal__inner">
+        <div class="csv-modal__header">
+          <div class="sheet-tabs csv-modal__tabs">
+            <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
+            <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
+          </div>
+          <div class="csv-modal__toolbar">
+            <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
+            <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые</span>
+            <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
+            <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
+            <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
+            <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
+            {% if metadata.get('llm_analysis_enabled') %}
+            <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Шаблон</button>
+            {% endif %}
+            <button class="button button--ghost button--small" id="csv-modal-close" aria-label="Закрыть">✕</button>
+          </div>
+        </div>
+        <div class="sheet-wrap csv-modal__body" id="sheet-wrap">
+          <div class="sheet-empty">Нет данных</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Save-template modal -->
     <div id="tpl-modal" class="modal-overlay is-hidden" hidden aria-modal="true" role="dialog">
       <div class="modal-box">
@@ -208,6 +225,7 @@
     <script>
       (() => {
         const JOB_ID     = {{ job_id | tojson }};
+        const modal      = document.getElementById("csv-modal");
         const tabs       = Array.from(document.querySelectorAll("[data-sheet-tab]"));
         const wrap       = document.getElementById("sheet-wrap");
         const fileLabel  = document.getElementById("sheet-filename");
@@ -217,12 +235,35 @@
         const delRowBtn  = document.getElementById("sheet-del-row");
         const dlBtn      = document.getElementById("sheet-download");
         const saveTplBtn = document.getElementById("sheet-save-tpl");
+        const closeBtn   = document.getElementById("csv-modal-close");
 
-        let currentType    = "op";
-        let currentHeaders = [];
+        let currentType     = "op";
+        let currentHeaders  = [];
         let currentFilename = "";
-        let originalData   = [];
-        let selectedRow    = -1;
+        let originalData    = [];
+        let selectedRow     = -1;
+
+        // ── Open / close modal ────────────────────────────────────────────
+        function openModal(type) {
+          currentType = type;
+          tabs.forEach(t => t.classList.toggle("is-active", t.dataset.sheetTab === type));
+          modal.hidden = false;
+          modal.classList.remove("is-hidden");
+          document.body.style.overflow = "hidden";
+          loadSheet(type);
+        }
+        function closeModal() {
+          modal.hidden = true;
+          modal.classList.add("is-hidden");
+          document.body.style.overflow = "";
+        }
+
+        document.querySelectorAll("[data-open-editor]").forEach(btn => {
+          btn.addEventListener("click", () => openModal(btn.dataset.openEditor));
+        });
+        closeBtn.addEventListener("click", closeModal);
+        modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
+        document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
         // ── Dirty tracking ────────────────────────────────────────────────
         function markDirty(cell) {
@@ -236,7 +277,6 @@
           document.querySelectorAll(".sheet-cell.is-dirty").forEach(c => c.classList.remove("is-dirty"));
         }
 
-        // ── Collect rows ──────────────────────────────────────────────────
         function collectRows() {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return [];
@@ -245,17 +285,14 @@
           );
         }
 
-        // ── Build a data row TR ───────────────────────────────────────────
         function buildRow(ri, row, colCount) {
           const tr = document.createElement("tr");
           tr.dataset.rowIndex = ri;
-
           const rn = document.createElement("td");
           rn.className = "sheet-rownum";
           rn.textContent = ri + 1;
           rn.addEventListener("click", () => selectRow(ri));
           tr.appendChild(rn);
-
           for (let ci = 0; ci < colCount; ci++) {
             const td  = document.createElement("td");
             const div = document.createElement("div");
@@ -274,12 +311,11 @@
             div.addEventListener("keydown", e => {
               if (e.key === "Tab") {
                 e.preventDefault();
-                const next = wrap.querySelector(`[data-row="${ri}"][data-col="${ci + 1}"]`)
-                          || wrap.querySelector(`[data-row="${ri + 1}"][data-col="0"]`);
-                next?.focus();
+                (wrap.querySelector(`[data-row="${ri}"][data-col="${ci+1}"]`) ||
+                 wrap.querySelector(`[data-row="${ri+1}"][data-col="0"]`))?.focus();
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                wrap.querySelector(`[data-row="${ri + 1}"][data-col="${ci}"]`)?.focus();
+                wrap.querySelector(`[data-row="${ri+1}"][data-col="${ci}"]`)?.focus();
               } else if (e.key === "Escape") {
                 div.textContent = originalData[ri]?.[ci] ?? "";
                 div.classList.remove("is-dirty");
@@ -297,47 +333,37 @@
           if (tr) { tr.classList.add("sheet-row--selected"); selectedRow = ri; }
         }
 
-        // ── Render table ──────────────────────────────────────────────────
         function renderTable(headers, rows) {
           currentHeaders = headers;
           originalData   = rows.map(r => [...r]);
-
           const table = document.createElement("table");
           table.className = "sheet-table";
-
           const thead = document.createElement("thead");
           const htr   = document.createElement("tr");
           const rnTh  = document.createElement("th");
           rnTh.textContent = "#";
           htr.appendChild(rnTh);
-          headers.forEach(h => {
-            const th = document.createElement("th");
-            th.textContent = h;
-            htr.appendChild(th);
-          });
+          headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; htr.appendChild(th); });
           thead.appendChild(htr);
           table.appendChild(thead);
-
           const tbody = document.createElement("tbody");
           rows.forEach((row, ri) => tbody.appendChild(buildRow(ri, row, headers.length)));
           table.appendChild(tbody);
-
           wrap.innerHTML = "";
           wrap.appendChild(table);
           clearDirty();
           selectedRow = -1;
         }
 
-        // ── Load from server ──────────────────────────────────────────────
         async function loadSheet(type) {
           fileLabel.textContent = "Загрузка…";
           currentFilename = "";
-          wrap.innerHTML = "";
+          wrap.innerHTML = `<div class="sheet-empty">Загрузка…</div>`;
           try {
             const res  = await fetch(`/editor/${JOB_ID}/${type}`, { headers: { Accept: "application/json" } });
             const data = await res.json();
             if (data.error) throw new Error(data.error);
-            if (!data.headers || !data.headers.length) {
+            if (!data.headers?.length) {
               wrap.innerHTML = `<div class="sheet-empty">CSV-файл пуст или не найден.</div>`;
               fileLabel.textContent = "Нет файла";
               return;
@@ -346,12 +372,11 @@
             fileLabel.textContent = currentFilename;
             renderTable(data.headers, data.rows);
           } catch (err) {
-            wrap.innerHTML = `<div class="sheet-empty">Ошибка загрузки: ${err.message}</div>`;
+            wrap.innerHTML = `<div class="sheet-empty">Ошибка: ${err.message}</div>`;
             fileLabel.textContent = "Ошибка";
           }
         }
 
-        // ── Save to server ────────────────────────────────────────────────
         saveBtn.addEventListener("click", async () => {
           saveBtn.disabled = true;
           saveBtn.textContent = "Сохраняем…";
@@ -363,10 +388,10 @@
               body: JSON.stringify({ headers: currentHeaders, rows }),
             });
             const data = await res.json();
-            if (!res.ok || data.error) throw new Error(data.error || "Ошибка сохранения");
+            if (!res.ok || data.error) throw new Error(data.error || "Ошибка");
             originalData = rows.map(r => [...r]);
             clearDirty();
-            window.showToast(`Сохранено: ${data.rows_saved} строк — ${fileLabel.textContent}`, "success");
+            window.showToast(`Сохранено: ${data.rows_saved} строк`, "success");
           } catch (err) {
             window.showToast(`Ошибка: ${err.message}`, "error");
           } finally {
@@ -375,7 +400,6 @@
           }
         });
 
-        // ── Download current CSV ──────────────────────────────────────────
         dlBtn.addEventListener("click", () => {
           if (!currentFilename) { window.showToast("Файл ещё не загружен.", "info"); return; }
           const a = document.createElement("a");
@@ -384,7 +408,6 @@
           a.click();
         });
 
-        // ── Add / delete rows ─────────────────────────────────────────────
         addRowBtn.addEventListener("click", () => {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return;
@@ -414,7 +437,6 @@
           dirtyBadge.classList.remove("is-hidden");
         });
 
-        // ── Tab switching ─────────────────────────────────────────────────
         tabs.forEach(tab => {
           tab.addEventListener("click", () => {
             if (tab.dataset.sheetTab === currentType) return;
@@ -427,24 +449,18 @@
 
         // ── Save-template modal ───────────────────────────────────────────
         if (saveTplBtn) {
-          const modal     = document.getElementById("tpl-modal");
+          const tplModal  = document.getElementById("tpl-modal");
           const nameInput = document.getElementById("tpl-name-input");
           const cancelBtn = document.getElementById("tpl-cancel");
           const confirmBtn= document.getElementById("tpl-confirm");
-
           saveTplBtn.addEventListener("click", () => {
             nameInput.value = "";
-            modal.hidden = false;
-            modal.classList.remove("is-hidden");
+            tplModal.hidden = false;
+            tplModal.classList.remove("is-hidden");
             nameInput.focus();
           });
-          cancelBtn.addEventListener("click", () => {
-            modal.hidden = true;
-            modal.classList.add("is-hidden");
-          });
-          modal.addEventListener("click", e => {
-            if (e.target === modal) { modal.hidden = true; modal.classList.add("is-hidden"); }
-          });
+          cancelBtn.addEventListener("click", () => { tplModal.hidden = true; tplModal.classList.add("is-hidden"); });
+          tplModal.addEventListener("click", e => { if (e.target === tplModal) { tplModal.hidden = true; tplModal.classList.add("is-hidden"); } });
           confirmBtn.addEventListener("click", async () => {
             const name = nameInput.value.trim();
             if (!name) { nameInput.focus(); return; }
@@ -458,9 +474,9 @@
               });
               const data = await res.json();
               if (!res.ok || data.error) throw new Error(data.error || "Ошибка");
-              modal.hidden = true;
-              modal.classList.add("is-hidden");
-              window.showToast(`Шаблон «${data.name}» сохранён и доступен при загрузке следующего документа.`, "success", 6000);
+              tplModal.hidden = true;
+              tplModal.classList.add("is-hidden");
+              window.showToast(`Шаблон «${data.name}» сохранён.`, "success", 6000);
             } catch (err) {
               window.showToast(`Ошибка: ${err.message}`, "error");
             } finally {
@@ -469,9 +485,6 @@
             }
           });
         }
-
-        // Initial load
-        loadSheet(currentType);
       })();
     </script>
   </body>
