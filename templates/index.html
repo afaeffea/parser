@@ -663,7 +663,34 @@
         fileInput.addEventListener("change", () => {
           syncSelectedFile();
           activateView("extraction");
+          if (fileInput.files?.[0]) {
+            closeUploadModal();
+            window.showToast(`Файл готов к обработке`, "success", 3000);
+          }
         });
+
+        // Drag-and-drop on the dropzone label
+        const dropzone = document.querySelector(".dropzone");
+        if (dropzone) {
+          dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("dropzone--over"); });
+          dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dropzone--over"));
+          dropzone.addEventListener("drop", e => {
+            e.preventDefault();
+            dropzone.classList.remove("dropzone--over");
+            const file = e.dataTransfer?.files?.[0];
+            if (file && file.type === "application/pdf") {
+              const dt = new DataTransfer();
+              dt.items.add(file);
+              fileInput.files = dt.files;
+              syncSelectedFile();
+              activateView("extraction");
+              closeUploadModal();
+              window.showToast(`Файл готов к обработке`, "success", 3000);
+            } else if (file) {
+              window.showToast("Поддерживаются только PDF-файлы.", "error");
+            }
+          });
+        }
 
         profileSelect?.addEventListener("change", syncProfileSelect);
 
