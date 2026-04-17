@@ -476,12 +476,12 @@ class ParserAdaptationAnalyzer:
         deltas are forwarded to log_callback in real-time.
         Falls back to background polling when streaming is unavailable.
         """
-        streaming_payload = {k: v for k, v in payload.items() if k != "background"}
-        streaming_payload["stream"] = True
+        # .stream() is the streaming method — strip the "stream" key and "background"
+        stream_payload = {k: v for k, v in payload.items() if k not in ("background", "stream")}
 
-        def _try_temperature(temp_payload: dict) -> Any:
+        def _try_temperature(tp: dict) -> Any:
             try:
-                with client.responses.stream(**temp_payload) as stream:
+                with client.responses.stream(**tp) as stream:
                     for event in stream:
                         etype = getattr(event, "type", "") or ""
                         if etype == "response.reasoning_summary_text.delta":
@@ -491,24 +491,23 @@ class ParserAdaptationAnalyzer:
                         elif etype in ("response.failed", "response.incomplete"):
                             raise RuntimeError(f"Ответ завершился с ошибкой: {etype}")
                     return stream.get_final_response()
-            except AttributeError:
-                # SDK version without .stream() — fall back to non-streaming
-                response = client.responses.create(**{**temp_payload, "stream": False, "background": self.background})
+            except TypeError:
+                # .stream() unavailable in this SDK version — fall back to background polling
+                if log_callback:
+                    log_callback({"type": "step", "text": "Streaming недоступен, жду ответ…"})
+                response = client.responses.create(**tp, background=self.background)
                 if getattr(response, "status", None) not in (None, "completed") and getattr(response, "id", None):
                     if progress_callback:
                         progress_callback("llm_waiting_for_result")
-                    if log_callback:
-                        log_callback({"type": "step", "text": "Ожидаю ответ модели (streaming недоступен)…"})
                     return self._poll_response(client, response.id, progress_callback, log_callback)
                 return response
 
         try:
-            return _try_temperature(streaming_payload)
+            return _try_temperature(stream_payload)
         except Exception as exc:
             if self.temperature is None or not should_retry_without_temperature(exc):
                 raise
-            no_temp = {k: v for k, v in streaming_payload.items() if k != "temperature"}
-            return _try_temperature(no_temp)
+            return _try_temperature({k: v for k, v in stream_payload.items() if k != "temperature"})
 
     def _poll_response(
         self,
