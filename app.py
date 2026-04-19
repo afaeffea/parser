@@ -1217,7 +1217,10 @@ def build_history_rows() -> list[dict[str, Any]]:
                 "status_label": status_label,
                 "status_tone": status_tone,
                 "rules": int(row.get("rules_count") or 0),
-                "template_label": row.get("template_name") or infer_template_label({}, str(row.get("filename") or "")),
+                "template_label": (
+                    "GPT-5.4 LLM-адаптация" if row.get("llm_analysis_enabled")
+                    else row.get("template_name") or infer_template_label({}, str(row.get("filename") or ""))
+                ),
                 "date_label": format_timestamp_label(str(row.get("processed_at") or "")),
                 "date_sort": parse_sort_timestamp(str(row.get("processed_at") or "")),
                 "csv_label": "Экспортировать" if csv_name or zip_name or row.get("csv_exported") else "Нет CSV",

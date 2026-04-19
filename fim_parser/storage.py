@@ -526,6 +526,7 @@ def list_processing_history(limit: int | None = None) -> list[dict[str, Any]]:
             d.filename,
             d.status,
             d.template_code,
+            d.llm_analysis_enabled,
             t.name AS template_name,
             h.rules_count,
             h.csv_exported,

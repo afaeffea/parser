@@ -5,6 +5,32 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>АвиаБЗ — Система формирования баз знаний</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <style>
+      .history-row { cursor: pointer; }
+      .history-row:hover td { background: var(--surface-soft, #f5f7fa); }
+      .history-row.is-selected td { background: #eef4ff !important; }
+      #history-sheet-editor {
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        margin-top: .75rem;
+      }
+      #history-sheet-editor .sheet-tabs {
+        padding: .5rem .75rem 0;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface-soft);
+        border-radius: var(--radius) var(--radius) 0 0;
+      }
+      #history-sheet-editor .sheet-toolbar { border-radius: 0; border-bottom: 1px solid var(--line); border-top: none; }
+      #history-sheet-editor .sheet-wrap { border-radius: 0 0 var(--radius) var(--radius); border: none; max-height: 60vh; }
+      #history-sheet-editor.is-fullscreen {
+        position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1000;
+        background: var(--bg-page, #f8fafd); display: flex; flex-direction: column;
+        border-radius: 0; border: none; margin: 0; padding: 0;
+      }
+      #history-sheet-editor.is-fullscreen .sheet-tabs { border-radius: 0; flex-shrink: 0; }
+      #history-sheet-editor.is-fullscreen .sheet-toolbar { flex-shrink: 0; }
+      #history-sheet-editor.is-fullscreen .sheet-wrap { flex: 1; max-height: none; border-radius: 0; }
+    </style>
   </head>
   <body class="dashboard-body">
     <header class="topbar">
@@ -20,7 +46,6 @@
         <button type="button" class="topbar__link is-active" data-nav-target="documents">Документы</button>
         <button type="button" class="topbar__link" data-nav-target="templates">Шаблоны</button>
         <button type="button" class="topbar__link" data-nav-target="extraction">Извлечение</button>
-        <button type="button" class="topbar__link" data-nav-target="knowledge">База знаний</button>
         <button type="button" class="topbar__link" data-nav-target="history">История</button>
       </nav>
 
@@ -345,9 +370,9 @@
             </thead>
             <tbody>
               {% for item in dashboard.history %}
-              <tr>
+              <tr class="history-row" data-history-job="{{ item.job_id }}" data-result-url="{{ item.result_url }}" data-export-url="{{ item.export_url }}">
                 <td>{{ item.date_label }}</td>
-                <td><a class="inline-link" href="{{ item.result_url }}">{{ item.filename }}</a></td>
+                <td>{{ item.filename }}</td>
                 <td>{{ item.template_label }}</td>
                 <td><span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span></td>
                 <td>{{ item.rules }}</td>
@@ -371,6 +396,42 @@
               {% endfor %}
             </tbody>
           </table>
+        </div>
+
+        <!-- ── Inline result panel ─────────────────────────────────────── -->
+        <div id="history-result" class="is-hidden" hidden>
+          <div class="view-head" style="margin-top:1.5rem">
+            <div>
+              <h2 id="history-result-title" style="font-size:1.15rem">—</h2>
+              <p id="history-result-meta" style="margin:0;color:var(--muted)">—</p>
+            </div>
+            <div style="display:flex;gap:.5rem;align-items:center">
+              <a id="history-result-export" class="button button--green button--small is-hidden" href="#" hidden>⬇ Архив</a>
+              <a id="history-result-fullpage" class="button button--ghost button--small" href="#">↗ Подробнее</a>
+            </div>
+          </div>
+          <div id="history-sheet-editor">
+            <div class="sheet-tabs">
+              <button class="sheet-tab is-active" data-hist-tab="op">OP — Операции</button>
+              <button class="sheet-tab" data-hist-tab="exman">EXMAN — Неисправности</button>
+            </div>
+            <div class="sheet-toolbar">
+              <span class="sheet-toolbar__title" id="hist-filename">—</span>
+              <span class="sheet-toolbar__dirty is-hidden" id="hist-dirty" hidden>● Несохранённые</span>
+              <button class="button button--ghost button--small" id="hist-add-row">+ Строка</button>
+              <button class="button button--ghost button--small" id="hist-del-row" style="color:var(--red)">− Строка</button>
+              <button class="button button--dark button--small" id="hist-save">💾 Сохранить</button>
+              <button class="button button--ghost button--small" id="hist-download">⬇ Скачать</button>
+              <button class="button button--ghost button--small" id="hist-fullscreen" title="Полноэкранный режим">⛶</button>
+            </div>
+            <div class="sheet-wrap" id="hist-wrap">
+              <div class="sheet-empty">Выберите документ из списка выше</div>
+            </div>
+          </div>
+          <div id="hist-files-block" class="downloads-block is-hidden" hidden style="margin-top:1.25rem">
+            <div class="section-subhead"><h2>Файлы результата</h2></div>
+            <div class="downloads-grid" id="hist-files-grid"></div>
+          </div>
         </div>
       </section>
     </main>
@@ -662,10 +723,10 @@
             if (payload.status === "completed") {
               stopPolling();
               paintProgress(100, payload.stage_label || "Результаты готовы", payload.progress_step ?? 4);
-              window.showToast?.("Документ обработан — переход к результатам…", "success", 3000);
+              window.showToast?.("Документ обработан", "success", 3000);
               window.setTimeout(() => {
-                window.location.assign(payload.result_url || fallbackResultUrl);
-              }, 220);
+                window.location.assign(`/?result=${payload.job_id}#history`);
+              }, 400);
               return;
             }
 
@@ -796,8 +857,14 @@
         syncProfileSelect();
         syncSelectedFile();
 
-        const initialView = window.location.hash ? window.location.hash.slice(1) : "documents";
+        const _urlParams = new URLSearchParams(window.location.search);
+        const _resultJobId = _urlParams.get("result");
+        const _hashView = window.location.hash ? window.location.hash.slice(1) : "";
+        const initialView = _resultJobId ? "history" : (_hashView || "documents");
         activateView(["documents", "templates", "extraction", "knowledge", "history"].includes(initialView) ? initialView : "documents");
+        if (_resultJobId) {
+          window.setTimeout(() => window.openHistoryResult?.(_resultJobId), 150);
+        }
       })();
     </script>
 
@@ -1005,6 +1072,273 @@
             showModalFeedback(error instanceof Error ? error.message : "Не удалось сохранить шаблон.");
             submitButton?.removeAttribute("disabled");
           }
+        });
+      })();
+    </script>
+
+    <!-- History inline result panel + CSV editor -->
+    <script>
+      (() => {
+        const resultPanel  = document.getElementById("history-result");
+        const titleEl      = document.getElementById("history-result-title");
+        const metaEl       = document.getElementById("history-result-meta");
+        const exportBtn    = document.getElementById("history-result-export");
+        const fullpageBtn  = document.getElementById("history-result-fullpage");
+        const editor       = document.getElementById("history-sheet-editor");
+        const tabs         = Array.from(document.querySelectorAll("[data-hist-tab]"));
+        const wrap         = document.getElementById("hist-wrap");
+        const fileLabel    = document.getElementById("hist-filename");
+        const dirtyBadge   = document.getElementById("hist-dirty");
+        const saveBtn      = document.getElementById("hist-save");
+        const addRowBtn    = document.getElementById("hist-add-row");
+        const delRowBtn    = document.getElementById("hist-del-row");
+        const dlBtn        = document.getElementById("hist-download");
+        const fsBtn        = document.getElementById("hist-fullscreen");
+        const filesBlock   = document.getElementById("hist-files-block");
+        const filesGrid    = document.getElementById("hist-files-grid");
+
+        let histJobId    = null;
+        let histType     = "op";
+        let histHeaders  = [];
+        let histFilename = "";
+        let histData     = [];
+        let histSelected = -1;
+
+        // ── Fullscreen ────────────────────────────────────────────────────
+        fsBtn.addEventListener("click", () => {
+          const isFs = editor.classList.toggle("is-fullscreen");
+          document.body.style.overflow = isFs ? "hidden" : "";
+          fsBtn.textContent = isFs ? "⊡" : "⛶";
+          fsBtn.title = isFs ? "Свернуть" : "Полноэкранный режим";
+        });
+        document.addEventListener("keydown", e => {
+          if (e.key === "Escape" && editor.classList.contains("is-fullscreen")) {
+            editor.classList.remove("is-fullscreen");
+            document.body.style.overflow = "";
+            fsBtn.textContent = "⛶";
+          }
+        });
+
+        // ── Dirty tracking ────────────────────────────────────────────────
+        function markDirty(cell) {
+          if (cell) cell.classList.add("is-dirty");
+          dirtyBadge.hidden = false; dirtyBadge.classList.remove("is-hidden");
+        }
+        function clearDirty() {
+          dirtyBadge.hidden = true; dirtyBadge.classList.add("is-hidden");
+          wrap.querySelectorAll(".sheet-cell.is-dirty").forEach(c => c.classList.remove("is-dirty"));
+        }
+
+        function collectRows() {
+          const tbody = wrap.querySelector("tbody");
+          if (!tbody) return [];
+          return Array.from(tbody.querySelectorAll("tr")).map(tr =>
+            Array.from(tr.querySelectorAll(".sheet-cell")).map(c => c.textContent)
+          );
+        }
+
+        function buildRow(ri, row, colCount) {
+          const tr = document.createElement("tr");
+          tr.dataset.rowIndex = ri;
+          const rn = document.createElement("td");
+          rn.className = "sheet-rownum";
+          rn.textContent = ri + 1;
+          rn.addEventListener("click", () => {
+            wrap.querySelectorAll(".sheet-row--selected").forEach(r => r.classList.remove("sheet-row--selected"));
+            const found = wrap.querySelector(`tr[data-row-index="${ri}"]`);
+            if (found) { found.classList.add("sheet-row--selected"); histSelected = ri; }
+          });
+          tr.appendChild(rn);
+          for (let ci = 0; ci < colCount; ci++) {
+            const td = document.createElement("td");
+            const div = document.createElement("div");
+            div.className = "sheet-cell";
+            div.contentEditable = "true";
+            div.textContent = row[ci] ?? "";
+            div.dataset.row = ri; div.dataset.col = ci;
+            div.addEventListener("input", () => {
+              div.classList.toggle("is-dirty", div.textContent !== (histData[ri]?.[ci] ?? ""));
+              const anyDirty = !!wrap.querySelector(".sheet-cell.is-dirty");
+              dirtyBadge.hidden = !anyDirty; dirtyBadge.classList.toggle("is-hidden", !anyDirty);
+            });
+            div.addEventListener("keydown", e => {
+              if (e.key === "Tab") {
+                e.preventDefault();
+                (wrap.querySelector(`[data-row="${ri}"][data-col="${ci+1}"]`) ||
+                 wrap.querySelector(`[data-row="${ri+1}"][data-col="0"]`))?.focus();
+              } else if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                wrap.querySelector(`[data-row="${ri+1}"][data-col="${ci}"]`)?.focus();
+              } else if (e.key === "Escape") {
+                div.textContent = histData[ri]?.[ci] ?? ""; div.classList.remove("is-dirty");
+              }
+            });
+            td.appendChild(div); tr.appendChild(td);
+          }
+          return tr;
+        }
+
+        function renderTable(headers, rows) {
+          histHeaders = headers; histData = rows.map(r => [...r]);
+          const table = document.createElement("table"); table.className = "sheet-table";
+          const thead = document.createElement("thead"); const htr = document.createElement("tr");
+          const rnTh = document.createElement("th"); rnTh.textContent = "#"; htr.appendChild(rnTh);
+          headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; htr.appendChild(th); });
+          thead.appendChild(htr); table.appendChild(thead);
+          const tbody = document.createElement("tbody");
+          rows.forEach((row, ri) => tbody.appendChild(buildRow(ri, row, headers.length)));
+          table.appendChild(tbody); wrap.innerHTML = ""; wrap.appendChild(table);
+          clearDirty(); histSelected = -1;
+        }
+
+        async function loadHistSheet(type) {
+          if (!histJobId) return;
+          histType = type; histFilename = "";
+          fileLabel.textContent = "Загрузка…";
+          wrap.innerHTML = `<div class="sheet-empty">Загрузка…</div>`;
+          try {
+            const res = await fetch(`/editor/${histJobId}/${type}`, { headers: { Accept: "application/json" } });
+            const data = await res.json();
+            if (data.error) throw new Error(data.error);
+            if (!data.headers?.length) {
+              wrap.innerHTML = `<div class="sheet-empty">CSV-файл пуст или не найден.</div>`;
+              fileLabel.textContent = "Нет файла"; return;
+            }
+            histFilename = data.filename ?? type.toUpperCase();
+            fileLabel.textContent = histFilename;
+            renderTable(data.headers, data.rows);
+          } catch (err) {
+            wrap.innerHTML = `<div class="sheet-empty">Ошибка: ${err.message}</div>`;
+            fileLabel.textContent = "Ошибка";
+          }
+        }
+
+        saveBtn.addEventListener("click", async () => {
+          if (!histJobId) return;
+          saveBtn.disabled = true; saveBtn.textContent = "Сохраняем…";
+          try {
+            const rows = collectRows();
+            const res = await fetch(`/editor/${histJobId}/${histType}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify({ headers: histHeaders, rows }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.error) throw new Error(data.error || "Ошибка");
+            histData = rows.map(r => [...r]); clearDirty();
+            window.showToast?.(`Сохранено: ${data.rows_saved} строк`, "success");
+          } catch (err) { window.showToast?.(`Ошибка: ${err.message}`, "error"); }
+          finally { saveBtn.disabled = false; saveBtn.textContent = "💾 Сохранить"; }
+        });
+
+        dlBtn.addEventListener("click", () => {
+          if (!histFilename) { window.showToast?.("Файл ещё не загружен.", "info"); return; }
+          const a = document.createElement("a");
+          a.href = `/download/${histJobId}/${encodeURIComponent(histFilename)}`;
+          a.download = histFilename; a.click();
+        });
+
+        addRowBtn.addEventListener("click", () => {
+          const tbody = wrap.querySelector("tbody"); if (!tbody) return;
+          const insertAt = histSelected >= 0 ? histSelected + 1 : tbody.rows.length;
+          const emptyRow = new Array(histHeaders.length).fill("");
+          histData.splice(insertAt, 0, emptyRow);
+          const tr = buildRow(insertAt, emptyRow, histHeaders.length);
+          const refRow = tbody.rows[insertAt];
+          refRow ? tbody.insertBefore(tr, refRow) : tbody.appendChild(tr);
+          Array.from(tbody.rows).forEach((row, i) => {
+            row.dataset.rowIndex = i;
+            const rn = row.querySelector(".sheet-rownum"); if (rn) rn.textContent = i + 1;
+            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
+          });
+          tr.querySelector(".sheet-cell")?.focus();
+          markDirty(tr.querySelector(".sheet-cell"));
+        });
+
+        delRowBtn.addEventListener("click", () => {
+          if (histSelected < 0) { window.showToast?.("Кликните на номер строки для выбора.", "info"); return; }
+          const tbody = wrap.querySelector("tbody"); if (!tbody) return;
+          tbody.querySelector(`tr[data-row-index="${histSelected}"]`)?.remove();
+          histData.splice(histSelected, 1);
+          Array.from(tbody.rows).forEach((row, i) => {
+            row.dataset.rowIndex = i;
+            const rn = row.querySelector(".sheet-rownum"); if (rn) rn.textContent = i + 1;
+            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
+          });
+          histSelected = -1; dirtyBadge.hidden = false; dirtyBadge.classList.remove("is-hidden");
+        });
+
+        tabs.forEach(tab => {
+          tab.addEventListener("click", () => {
+            if (tab.dataset.histTab === histType) return;
+            tabs.forEach(t => t.classList.remove("is-active")); tab.classList.add("is-active");
+            loadHistSheet(tab.dataset.histTab);
+          });
+        });
+
+        // ── Open result for a job ─────────────────────────────────────────
+        window.openHistoryResult = async function(jobId) {
+          histJobId = jobId;
+          histType = "op"; histSelected = -1;
+
+          // Highlight selected row
+          document.querySelectorAll(".history-row").forEach(r => r.classList.remove("is-selected"));
+          document.querySelector(`.history-row[data-history-job="${jobId}"]`)?.classList.add("is-selected");
+
+          // Show panel
+          resultPanel.hidden = false; resultPanel.classList.remove("is-hidden");
+
+          // Reset tabs
+          tabs.forEach(t => t.classList.toggle("is-active", t.dataset.histTab === "op"));
+
+          // Set full-page link
+          fullpageBtn.href = `/result/${jobId}`;
+
+          // Load meta from status endpoint
+          try {
+            const meta = await fetch(`/status/${jobId}`, {
+              headers: { Accept: "application/json", "X-Requested-With": "fetch" }
+            }).then(r => r.json());
+            titleEl.textContent = meta.uploaded_filename || jobId;
+            metaEl.textContent = `${meta.op_rows || 0} правил`;
+
+            // Export archive
+            const zipFile = (meta.files || []).find(f => f.endsWith(".zip"));
+            const csvFile = (meta.files || []).find(f => f.startsWith("op_rrj95.") && f.endsWith(".csv"));
+            const archiveFile = zipFile || csvFile;
+            if (archiveFile) {
+              exportBtn.href = `/download/${jobId}/${encodeURIComponent(archiveFile)}`;
+              exportBtn.hidden = false; exportBtn.classList.remove("is-hidden");
+            } else {
+              exportBtn.hidden = true; exportBtn.classList.add("is-hidden");
+            }
+
+            // Result files (exclude pdf, zip, hidden)
+            const hidden = new Set(["llm_log.jsonl", "llm_chat.txt"]);
+            const hiddenSuffix = [".pdf", ".zip"];
+            const resultFiles = (meta.files || []).filter(
+              f => !hidden.has(f) && !hiddenSuffix.some(s => f.endsWith(s))
+            );
+            if (resultFiles.length) {
+              filesGrid.innerHTML = resultFiles.map(f =>
+                `<a class="download-card" href="/download/${jobId}/${encodeURIComponent(f)}">` +
+                `<span class="download-card__name">${f}</span>` +
+                `<span class="download-card__action">Скачать</span></a>`
+              ).join("");
+              filesBlock.hidden = false; filesBlock.classList.remove("is-hidden");
+            } else {
+              filesBlock.hidden = true; filesBlock.classList.add("is-hidden");
+            }
+          } catch (_) {}
+
+          await loadHistSheet("op");
+          resultPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+        };
+
+        // Click on history rows
+        document.querySelector("[data-view='history']")?.addEventListener("click", e => {
+          const row = e.target.closest(".history-row[data-history-job]");
+          if (row) window.openHistoryResult(row.dataset.historyJob);
         });
       })();
     </script>
