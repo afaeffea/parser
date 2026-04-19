@@ -343,11 +343,23 @@ def save_job_template(job_id: str):
     if filename:
         description += f" · {filename}"
 
+    # Read OP CSV headers to store as template fields
+    files = list_job_files(job_dir)
+    op_name = first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
+    field_names: list[str] = []
+    if op_name:
+        try:
+            with (job_dir / op_name).open(encoding="utf-8-sig", newline="") as fh:
+                field_names = [h.strip() for h in next(csv.reader(fh, delimiter=";"), []) if h.strip()]
+        except Exception:
+            pass
+
     code = create_persisted_template(
         name,
         type="LLM-адаптация",
         description=description,
         code=f"saved_{job_id[:8]}",
+        field_names=field_names,
     )
     return jsonify({"ok": True, "code": code, "name": name})
 
@@ -396,7 +408,6 @@ def llm_stream(job_id: str):
 @app.post("/templates/<template_code>/update")
 def update_template(template_code: str):
     name = str(request.form.get("name") or "").strip()
-    template_type = str(request.form.get("type") or "").strip()
     description = str(request.form.get("description") or "").strip()
     field_names = [
         line.strip()
@@ -406,10 +417,12 @@ def update_template(template_code: str):
 
     if not name:
         return jsonify({"error": "Укажите название шаблона."}), 400
-    if not template_type:
-        return jsonify({"error": "Укажите тип шаблона."}), 400
     if not field_names:
         return jsonify({"error": "Добавьте хотя бы одно поле шаблона."}), 400
+
+    # Preserve existing type if not submitted
+    existing_tpl = get_persisted_template(template_code)
+    template_type = str(request.form.get("type") or "").strip() or str(existing_tpl.get("type") or "Стандартный") if existing_tpl else str(request.form.get("type") or "Стандартный").strip()
 
     updated = update_persisted_template(
         template_code,

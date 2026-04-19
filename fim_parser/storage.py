@@ -356,6 +356,7 @@ def create_template(
     type: str = "LLM-адаптация",
     description: str = "",
     code: str | None = None,
+    field_names: list[str] | None = None,
 ) -> str:
     """Insert a new custom template and return its code."""
     import time as _time
@@ -370,6 +371,14 @@ def create_template(
             "INSERT INTO templates(code, name, type, description) VALUES (?, ?, ?, ?)",
             (template_code, name, type, description),
         )
+        if field_names:
+            template_id = connection.execute(
+                "SELECT id FROM templates WHERE code = ?", (template_code,)
+            ).fetchone()["id"]
+            connection.executemany(
+                "INSERT INTO template_fields(template_id, field_name, field_order, is_required) VALUES (?, ?, ?, ?)",
+                [(template_id, fn, i, 1) for i, fn in enumerate(field_names, 1)],
+            )
     return template_code
 
 

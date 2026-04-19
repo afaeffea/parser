@@ -453,17 +453,11 @@
             <input class="rule-editor__input" type="text" name="name" required data-template-name />
           </label>
 
-          <div class="template-editor__grid">
-            <label class="rule-editor__field">
-              <span>Тип</span>
-              <input class="rule-editor__input" type="text" name="type" required data-template-type />
-            </label>
-
-            <label class="rule-editor__field">
-              <span>Описание</span>
-              <input class="rule-editor__input" type="text" name="description" data-template-description-input />
-            </label>
-          </div>
+          <input type="hidden" name="type" data-template-type />
+          <label class="rule-editor__field">
+            <span>Описание</span>
+            <input class="rule-editor__input" type="text" name="description" data-template-description-input />
+          </label>
 
           <label class="rule-editor__field">
             <span>Поля шаблона</span>
