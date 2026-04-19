@@ -17,6 +17,10 @@ class WorkItem:
     title: str
     system_name: str
     cas_messages: list[str] = field(default_factory=list)
+    # Secondary symptom columns — parallel to cas_messages (index-aligned)
+    sei_signals: list[str] = field(default_factory=list)
+    local_signals: list[str] = field(default_factory=list)
+    observed_faults: list[str] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
     preparatory_steps: list[str] = field(default_factory=list)
     confirmation_steps: list[str] = field(default_factory=list)

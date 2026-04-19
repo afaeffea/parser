@@ -247,7 +247,8 @@ def parse_work_block(block: dict[str, object]) -> WorkItem:
         system_name=cleanup_text(str(block["system_name"])),
     )
     reference_map = build_section_reference_map(sections)
-    work.cas_messages = parse_cas_messages(sections["symptoms"])
+    (work.cas_messages, work.sei_signals,
+     work.local_signals, work.observed_faults) = parse_symptoms_section(sections["symptoms"])
     work.causes = parse_simple_bullets(sections["causes"])
     work.preparatory_steps = parse_linear_steps(sections["preparatory"])
     work.confirmation_steps = parse_linear_steps(sections["confirmation"])
@@ -1066,6 +1067,138 @@ def strip_secondary_symptom_columns(row: str) -> str:
         row = cleanup_text(row[:marker_index] + " " + row[marker_index + len(marker) :])
     row = cleanup_text(re.sub(r"\b(?:\d+\s+){2,}\d+\b", "", row))
     return row
+
+
+_SEI_MARKER   = "сигнализация сэи"
+_LOCAL_MARKER = "локальная сигнализация"
+_OBS_MARKER   = "наблюдаемая неисправность"
+
+
+def _split_primary_secondary(row_text: str) -> tuple[str, str, str, str]:
+    """Split row text into (primary_cas, sei, local, observed) by detecting inline secondary-column subheaders."""
+    row = cleanup_text(row_text)
+    normalized = row.translate(OCR_CYRILLIC_LOOKALIKE_MAP).lower()
+
+    sei_i = normalized.find(_SEI_MARKER)
+    if sei_i == -1:
+        return (row, "", "", "")
+
+    primary = cleanup_text(row[:sei_i])
+    rest      = row[sei_i:]
+    rest_norm = normalized[sei_i:]
+
+    loc_i = rest_norm.find(_LOCAL_MARKER)
+    obs_i = rest_norm.find(_OBS_MARKER)
+
+    sei_end = loc_i if loc_i != -1 else (obs_i if obs_i != -1 else len(rest))
+    sei_val = cleanup_text(rest[len(_SEI_MARKER):sei_end])
+
+    loc_val = ""
+    if loc_i != -1:
+        loc_end = obs_i if obs_i != -1 else len(rest)
+        loc_val = cleanup_text(rest[loc_i + len(_LOCAL_MARKER):loc_end])
+
+    obs_val = ""
+    if obs_i != -1:
+        obs_val = cleanup_text(rest[obs_i + len(_OBS_MARKER):])
+
+    return (primary, sei_val, loc_val, obs_val)
+
+
+def _parse_secondary_block(lines: list[str]) -> tuple[str, str, str]:
+    """Parse collected secondary-block lines (separate-line layout) into (sei, local, observed)."""
+    if not lines:
+        return ("", "", "")
+    text = " ".join(lines)
+    _, sei, loc, obs = _split_primary_secondary("Сигнализация СЭИ " + text)
+    if not sei and not loc and not obs:
+        parts = [l.strip() for l in lines if l.strip()]
+        sei = parts[0] if len(parts) > 0 else ""
+        loc = parts[1] if len(parts) > 1 else ""
+        obs = " ".join(parts[2:]) if len(parts) > 2 else ""
+    return (sei, loc, obs)
+
+
+def _parse_tabular_symptoms_structured(lines: list[str]) -> list[tuple[str, str, str, str]]:
+    """Like parse_tabular_symptom_rows but returns (cas, sei, local, observed) per row."""
+    rows: list[tuple[str, str, str, str]] = []
+    current_primary   = ""
+    current_secondary: list[str] = []
+    saw_table_header  = False
+    in_secondary_block = False
+
+    def flush() -> None:
+        nonlocal current_primary, current_secondary, in_secondary_block
+        if not current_primary:
+            return
+        primary, inline_sei, inline_loc, inline_obs = _split_primary_secondary(current_primary)
+        block_sei, block_loc, block_obs = _parse_secondary_block(current_secondary)
+        rows.append((
+            normalize_symptom_row(primary),
+            inline_sei or block_sei,
+            inline_loc or block_loc,
+            inline_obs or block_obs,
+        ))
+        current_primary = ""
+        current_secondary = []
+        in_secondary_block = False
+
+    for raw_line in lines:
+        line = cleanup_text(raw_line)
+        if not line:
+            continue
+        if line.startswith("ПРИМЕЧАНИЕ") or re.match(r"^\(\d+\)\s+Признаки неисправности", line):
+            break
+        if is_secondary_symptom_header_line(line):
+            in_secondary_block = True
+            continue
+        if is_symptom_table_header(line):
+            saw_table_header = True
+            continue
+
+        row_match = SYMPTOM_ROW_RE.match(line)
+        if row_match and not re.fullmatch(r"(?:\d+\s+)+\d+", line):
+            flush()
+            current_primary = row_match.group("body")
+            in_secondary_block = False
+            continue
+
+        if in_secondary_block:
+            if current_primary and not has_primary_cas_signature(current_primary):
+                current_primary = line if re.fullmatch(r"\d+", current_primary) else cleanup_text(f"{current_primary} {line}")
+            else:
+                current_secondary.append(line)
+            continue
+
+        if current_primary:
+            current_primary = cleanup_text(f"{current_primary} {line}")
+        elif saw_table_header:
+            current_primary = line
+
+    flush()
+    return [(cas, sei, loc, obs) for cas, sei, loc, obs in rows if cas]
+
+
+def parse_symptoms_section(lines: list[str]) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Return (cas_messages, sei_signals, local_signals, observed_faults) for a symptoms section."""
+    if has_tabular_symptom_layout(lines):
+        structured = _parse_tabular_symptoms_structured(lines)
+        if structured:
+            # Deduplicate preserving first occurrence and aligned secondary values
+            seen: set[str] = set()
+            cas_out, sei_out, loc_out, obs_out = [], [], [], []
+            for cas, sei, loc, obs in structured:
+                if cas and cas not in seen:
+                    seen.add(cas)
+                    cas_out.append(cas)
+                    sei_out.append(sei)
+                    loc_out.append(loc)
+                    obs_out.append(obs)
+            return (cas_out, sei_out, loc_out, obs_out)
+
+    messages = parse_cas_messages(lines)
+    empty: list[str] = [""] * len(messages)
+    return (messages, list(empty), list(empty), list(empty))
 
 
 def has_multiple_cas_signatures(row: str) -> bool:

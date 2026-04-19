@@ -22,6 +22,9 @@ EXMAN_HEADER = [
     "Неисправность::Сообщение БСТО - Источник",
     "Неисправность::Сообщение БСТО - ИН",
     "Неисправность::Сообщение БСТО - Краткое описание неисправности",
+    "Неисправность::Сигнализация СЭИ",
+    "Неисправность::Локальная сигнализация",
+    "Неисправность::Наблюдаемая неисправность",
     "ВС::Тип",
     "ВС::Наработка СНЭ",
     "ВС::Наработка ППР",
@@ -35,6 +38,9 @@ OP_HEADER = [
     "Работа::Сообщение БСТО - Источник",
     "Работа::Сообщение БСТО - ИН",
     "Работа::Сообщение БСТО - Краткое описание неисправности",
+    "Работа::Сигнализация СЭИ",
+    "Работа::Локальная сигнализация",
+    "Работа::Наблюдаемая неисправность",
     "Работа::Система",
     "Работа::Документация",
     "Работа::Наименование",
@@ -209,8 +215,11 @@ def write_exman_csv(work_items: list[WorkItem], path: Path) -> int:
         for work in work_items:
             system = normalize_for_exman(work.system_name)
             causes = expand_exman_causes(work)
-            for cas in work.cas_messages:
+            for i, cas in enumerate(work.cas_messages):
                 normalized_cas = normalize_symptom_for_export(cas, normalize_for_exman)
+                sei      = work.sei_signals[i]    if i < len(work.sei_signals)    else ""
+                local    = work.local_signals[i]  if i < len(work.local_signals)  else ""
+                observed = work.observed_faults[i] if i < len(work.observed_faults) else ""
                 for cause in causes:
                     writer.writerow(
                         [
@@ -218,6 +227,9 @@ def write_exman_csv(work_items: list[WorkItem], path: Path) -> int:
                             normalized_cas.source,
                             normalized_cas.index,
                             normalized_cas.short,
+                            sei,
+                            local,
+                            observed,
                             "",
                             "",
                             "",
@@ -238,8 +250,11 @@ def write_op_csv(work_items: list[WorkItem], path: Path) -> int:
         for work in work_items:
             transitions = build_transitions(work)
             system = normalize_for_op(work.system_name)
-            for cas in work.cas_messages:
+            for i, cas in enumerate(work.cas_messages):
                 normalized_cas = normalize_symptom_for_export(cas, normalize_for_op)
+                sei      = work.sei_signals[i]    if i < len(work.sei_signals)    else ""
+                local    = work.local_signals[i]  if i < len(work.local_signals)  else ""
+                observed = work.observed_faults[i] if i < len(work.observed_faults) else ""
                 for transition in transitions:
                     writer.writerow(
                         [
@@ -247,6 +262,9 @@ def write_op_csv(work_items: list[WorkItem], path: Path) -> int:
                             normalized_cas.source,
                             normalized_cas.index,
                             normalized_cas.short,
+                            sei,
+                            local,
+                            observed,
                             system,
                             work.document_code,
                             transition.current_step,
@@ -271,8 +289,15 @@ def write_exman_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
         for item in llm_items:
             system = normalize_for_exman(item.get("system_name", ""))
             causes = item.get("causes") or [""]
-            for cas in item.get("cas_messages") or [""]:
+            cas_list  = item.get("cas_messages") or [""]
+            sei_list  = item.get("sei_signals") or []
+            loc_list  = item.get("local_signals") or []
+            obs_list  = item.get("observed_faults") or []
+            for i, cas in enumerate(cas_list):
                 normalized_cas = normalize_symptom_for_export(cas, normalize_for_exman)
+                sei      = sei_list[i]  if i < len(sei_list)  else ""
+                local    = loc_list[i]  if i < len(loc_list)  else ""
+                observed = obs_list[i]  if i < len(obs_list)  else ""
                 for cause in causes:
                     writer.writerow(
                         [
@@ -280,6 +305,9 @@ def write_exman_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
                             normalized_cas.source,
                             normalized_cas.index,
                             normalized_cas.short,
+                            sei,
+                            local,
+                            observed,
                             "",
                             "",
                             "",
@@ -304,8 +332,15 @@ def write_op_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
         for item in llm_items:
             system = normalize_for_op(item.get("system_name", ""))
             transitions = item.get("transitions") or []
-            for cas in item.get("cas_messages") or [""]:
+            cas_list  = item.get("cas_messages") or [""]
+            sei_list  = item.get("sei_signals") or []
+            loc_list  = item.get("local_signals") or []
+            obs_list  = item.get("observed_faults") or []
+            for i, cas in enumerate(cas_list):
                 normalized_cas = normalize_symptom_for_export(cas, normalize_for_op)
+                sei      = sei_list[i]  if i < len(sei_list)  else ""
+                local    = loc_list[i]  if i < len(loc_list)  else ""
+                observed = obs_list[i]  if i < len(obs_list)  else ""
                 for t in transitions:
                     writer.writerow(
                         [
@@ -313,6 +348,9 @@ def write_op_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
                             normalized_cas.source,
                             normalized_cas.index,
                             normalized_cas.short,
+                            sei,
+                            local,
+                            observed,
                             system,
                             item.get("document_code", ""),
                             t.get("current_step", ""),
