@@ -37,7 +37,7 @@ VALUE_BRANCH_RE = re.compile(r"^(?P<value>\([^)]+\)\s*(?:Ω|Ω|V|Ом|В).*)$")
 CONTACT_ROW_RE = re.compile(r"^(?:[0-9A-ZА-Я\-‑]+)\s+контакт\b", re.IGNORECASE)
 AZS_ROW_RE = re.compile(r"^(?:DB\b|FC[\-‑]?\d+|F\d[\-‑]?\d+|РУ\b|на РУ\b|Обозначение АЗС\b)")
 NOTE_RE = re.compile(r"^ПРИМЕЧАНИЕ\b")
-SYMPTOM_ROW_RE = re.compile(r"^(?P<row>\d+)\s+(?P<body>.+)$")
+SYMPTOM_ROW_RE = re.compile(r"^(?P<row>[1-9]\d?)\s+(?P<body>.+)$")
 TABLE_HEADER_RES = (
     re.compile(r"^Сообщение БСТО$"),
     re.compile(r"^№\s+.+$"),
@@ -50,6 +50,7 @@ TABLE_HEADER_RES = (
     re.compile(r"^Сопротивление Пункт$"),
     re.compile(r"^От До$"),
     re.compile(r"^Ссылка Наименование$"),
+    re.compile(r"^Работа Наименование$"),
 )
 MODERN_SYMPTOM_TABLE_RES = (
     re.compile(r"^Сообщение БСТО$"),
@@ -108,6 +109,7 @@ SECTION_KEYS = {
     "Признаки неисправности": "symptoms",
     "Возможные причины": "causes",
     "Подготовительная информация": "references",
+    "Материально-техническое обеспечение": "references",
     "Подготовительные работы": "preparatory",
     "Подтверждение неисправности": "confirmation",
     "Поиск и устранение неисправности": "search",
