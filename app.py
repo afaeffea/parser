@@ -1024,50 +1024,6 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
     return jobs
 
 
-def build_rule_preview(selected_job: dict[str, Any], limit: int = 6) -> list[dict[str, str]]:
-    rows = list_persisted_rules(selected_job["job_id"], limit=limit)
-    if rows:
-        return [
-            {
-                "step": row.get("step_number") or "—",
-                "condition": row.get("condition_text") or "—",
-                "result": row.get("result_text") or "—",
-                "action": row.get("action_text") or "—",
-                "reference": row.get("reference_text") or "—",
-            }
-            for row in rows
-        ]
-
-    job_dir = selected_job.get("job_dir")
-    if isinstance(job_dir, Path):
-        return preview_rules_from_csv(job_dir, limit=limit)
-    return []
-
-
-def preview_rules_from_csv(job_dir: Path, limit: int = 6) -> list[dict[str, str]]:
-    files = list_job_files(job_dir)
-    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
-    if not op_name:
-        return []
-
-    rows: list[dict[str, str]] = []
-    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter=";")
-        for index, row in enumerate(reader, 1):
-            rows.append(
-                {
-                    "step": str(index),
-                    "condition": row.get("Работа::Наименование") or row.get("Работа::CAS") or "—",
-                    "result": row.get("Работа::Результат") or "—",
-                    "action": row.get("#Работа::Наименование") or "—",
-                    "reference": row.get("Работа::Документация") or "—",
-                }
-            )
-            if len(rows) >= limit:
-                break
-    return rows
-
-
 def build_rule_preview(selected_job: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
     return build_rule_rows(selected_job, limit=limit)
 
@@ -1145,22 +1101,6 @@ def normalize_rule_value(value: Any, *, fallback: str) -> str:
     cleaned = str(value or "").strip()
     return cleaned or fallback
 
-
-def _legacy_build_template_cards() -> list[dict[str, str]]:
-    templates = list_persisted_templates()
-    if not templates:
-        return []
-
-    return [
-        {
-            "id": template["code"],
-            "title": template["name"],
-            "kind": template["type"],
-            "fields": f"{template['fields_count']} полей",
-            "description": template["description"],
-        }
-        for template in templates
-    ]
 
 
 def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
@@ -1329,32 +1269,6 @@ def try_count_pdf_pages(pdf_path: Path) -> int | None:
 
 def store_generated_rules(job_id: str, job_dir: Path, template_code: str) -> None:
     replace_rules_for_job(job_id, parse_rules_from_op_csv(job_dir), template_code)
-
-
-def parse_rules_from_op_csv(job_dir: Path) -> list[dict[str, str]]:
-    files = list_job_files(job_dir)
-    op_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
-    if not op_name:
-        return []
-
-    rules: list[dict[str, str]] = []
-    with (job_dir / op_name).open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter=";")
-        for index, row in enumerate(reader, 1):
-            rules.append(
-                {
-                    "step_number": row.get("Работа::Наименование") or str(index),
-                    "condition_text": row.get("Работа::Аварийно-сигнальные сообщения")
-                    or row.get("Работа::Сообщение БСТО - Краткое описание неисправности")
-                    or row.get("Работа::LOCAL")
-                    or row.get("Работа::Наименование")
-                    or "—",
-                    "result_text": row.get("Работа::Результат") or "—",
-                    "action_text": row.get("#Работа::Наименование") or "—",
-                    "reference_text": row.get("Работа::Документация") or "—",
-                }
-            )
-    return rules
 
 
 def parse_rules_from_op_csv(job_dir: Path) -> list[dict[str, str]]:

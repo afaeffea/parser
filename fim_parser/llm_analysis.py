@@ -803,35 +803,41 @@ def build_analysis_prompt(
     page_count: int,
     aircraft_type: str = "",
 ) -> str:
-    ac = aircraft_type or "неизвестный тип ВС"
+    ac = aircraft_type or "unknown aircraft type"
     parser_snapshot = build_current_parser_logic_snapshot()
     return textwrap.dedent(
         f"""
-        Ты анализируешь PDF-документ РПУН воздушного судна {ac} и сравниваешь его структуру
-        с текущей логикой Python-парсера. Приложен фрагмент из {page_count} страниц.
-        Используй и визуальную структуру страниц, и извлечённый текст PDF.
+        You are analyzing a Fault Isolation Manual (FIM / РПУН) PDF for aircraft type "{ac}".
+        A fragment of {page_count} pages is attached. Use BOTH the visual page layout and
+        the extracted PDF text when forming your conclusions.
 
-        Цель:
-        1. Определи, совместим ли текущий парсер с новым документом.
-        2. Если нет, перечисли, какие части логики нужно переписать, чтобы вытаскивать правила.
-        3. Дай практичные задачи по переписыванию кода, ориентируясь на текущие файлы парсера.
-        4. Не придумывай страницы за пределами приложенного PDF-фрагмента. Для всех выводов
-           указывай evidence_pages.
+        ## Current Parser Logic
+        {json.dumps(parser_snapshot, indent=2)}
 
-        Текущая логика парсера:
-        {json.dumps(parser_snapshot, ensure_ascii=False, indent=2)}
+        ## Parser Run Result on This Document
+        {json.dumps(local_parse_summary, indent=2)}
 
-        Результат локального запуска текущего парсера на загруженном документе:
-        {json.dumps(local_parse_summary, ensure_ascii=False, indent=2)}
+        ## Task
+        Compare this document's structure against the parser logic above and answer:
+        1. Assess compatibility: "full" (parser works as-is), "partial" (some sections
+           fail or produce empty output), or "minimal" (parser extracts little or nothing).
+        2. For every incompatibility, identify the exact parser function or regex pattern
+           that fails and explain precisely how the document deviates from the expected pattern.
+        3. Propose concrete, actionable rewrite tasks with priority HIGH / MEDIUM / LOW.
+        4. Only reference pages from the attached fragment — never invent evidence.
+           Populate evidence_pages for every finding.
+        5. If a parser component already handles this document correctly, state that explicitly.
 
-        В ответе:
-        - сравни новый документ именно с текущей логикой парсера, а не с абстрактным идеальным парсером;
-        - фокусируйся на work headers, секциях, CAS, причинах, ветвлениях, шагах и таблицах;
-        - если какая-то часть уже совместима, так и напиши;
-        - suggested_code_targets указывай как Python-файлы или функции, например
-          fim_parser/parser.py:parse_cas_messages.
+        ## Focus Areas
+        - Work/task header format: lines starting with "Работа" or "РАБОТА" + code DD-DD-DD-DDD-DDD
+        - Section headings: "Признаки неисправности", "Возможные причины",
+          "Поиск и устранение неисправности", "Подтверждение устранения", etc.
+        - CAS / BSTO alarm messages and surrounding text
+        - Decision branches (Yes/No/fault-cleared outcomes) and step numbering style
+        - Table vs. free-text layout differences
+        - OCR artifacts that may confuse regexes
 
-        Верни только JSON по схеме.
+        Return ONLY valid JSON matching the provided schema. No prose outside JSON.
         """
     ).strip()
 
@@ -846,37 +852,54 @@ def build_unified_prompt(
     Asks for both the structural analysis report and direct work-item extraction
     in a single response.
     """
-    ac = aircraft_type or "неизвестный тип ВС"
+    ac = aircraft_type or "unknown aircraft type"
     parser_snapshot = build_current_parser_logic_snapshot()
     return textwrap.dedent(
         f"""
-        Ты анализируешь PDF-документ РПУН воздушного судна {ac}.
-        Приложен фрагмент из {page_count} страниц.
+        You are analyzing a Fault Isolation Manual (FIM / РПУН) for aircraft type "{ac}".
+        A fragment of {page_count} pages is attached.
 
-        ЧАСТЬ 1 — Структурный анализ:
-        Сравни структуру документа с текущей логикой Python-парсера.
-        - Определи совместимость (compatible / partial / needs_rewrite / unknown).
-        - Перечисли задачи по переписыванию кода.
-        - Для всех выводов указывай evidence_pages.
+        ═══════════════════════════════════════════════════════
+        PART 1 — STRUCTURAL ANALYSIS
+        ═══════════════════════════════════════════════════════
+        Compare this document's structure against the Python parser logic below.
 
-        Текущая логика парсера:
-        {json.dumps(parser_snapshot, ensure_ascii=False, indent=2)}
+        Current parser logic:
+        {json.dumps(parser_snapshot, indent=2)}
 
-        Результат локального запуска парсера:
-        {json.dumps(local_parse_summary, ensure_ascii=False, indent=2)}
+        Parser run result on this document:
+        {json.dumps(local_parse_summary, indent=2)}
 
-        ЧАСТЬ 2 — Извлечение работ:
-        Для каждой РАБОТЫ (строка «Работа XX-XX-XX-XXX-XXX» или «РАБОТА ...») извлеки:
-        document_code, system_name, cas_messages, causes, preparatory_steps,
-        transitions (step_type / current_step / result / next_step),
-        resolution_confirmation_steps.
+        Assess compatibility: "full" / "partial" / "minimal" / "unknown".
+        List rewrite tasks with priority HIGH / MEDIUM / LOW.
+        Cite evidence_pages for every finding. Do not reference pages outside the fragment.
 
-        Правила:
-        - Извлекай только то, что явно написано в документе.
-        - Если раздел отсутствует, оставь список пустым.
-        - Все строки возвращай на языке оригинала.
+        ═══════════════════════════════════════════════════════
+        PART 2 — WORK-ITEM EXTRACTION
+        ═══════════════════════════════════════════════════════
+        For EVERY WORK/TASK block (header line beginning with "Работа XX-XX-XX-XXX-XXX"
+        or "РАБОТА XX-XX-XX-XXX-XXX") extract:
 
-        Верни только JSON по схеме, без пояснений.
+          document_code             — task code, format DD-DD-DD-DDD-DDD
+          system_name               — system/subsystem name on lines before the task header
+          cas_messages              — CAS / BSTO alarm texts from "Признаки неисправности"
+          causes                    — probable causes from "Возможные причины"
+          preparatory_steps         — steps from "Подготовительные работы" / "Подготовительная информация"
+          transitions               — ALL decision rows from "Поиск и устранение неисправности":
+              step_type               = "Поиск и устранение неисправности" (constant)
+              current_step            = verbatim text of the check or action at this node
+              result                  = branch label ("Да", "Нет", "Неисправность устранена", etc.)
+              next_step               = verbatim text of the following action or step
+          resolution_confirmation_steps — steps from "Подтверждение устранения неисправности"
+
+        ## Extraction Rules
+        - Extract ONLY what is explicitly present in the document. Do NOT infer or fabricate.
+        - If a section is absent for a task, set its array to [].
+        - Preserve original language (Russian / English / mixed) for all string values.
+        - Capture EVERY transition row — omitting steps is worse than an incomplete result.
+        - Preserve original step numbering (1., A., NOTE:, etc.) as part of the step text.
+
+        Return ONLY valid JSON matching the provided schema. No markdown, no explanations.
         """
     ).strip()
 
@@ -1065,29 +1088,33 @@ def build_extraction_prompt(page_count: int) -> str:
     """
     return textwrap.dedent(
         f"""
-        Ты извлекаешь структурированные данные из PDF-документа РРЖ-95
-        (Руководство по поиску и устранению неисправностей, FIM).
-        Приложен фрагмент из первых {page_count} страниц.
+        You are a structured-data extractor for aircraft Fault Isolation Manuals (FIM / РПУН).
+        A fragment of the first {page_count} pages is attached.
 
-        Для каждой РАБОТЫ (начинается строкой «Работа XX-XX-XX-XXX-XXX»
-        или «РАБОТА XX-XX-XX-XXX-XXX») извлеки:
+        For EVERY WORK/TASK block (header line matching "Работа XX-XX-XX-XXX-XXX"
+        or "РАБОТА XX-XX-XX-XXX-XXX") extract these fields:
 
-        document_code   — код работы, формат DD-DD-DD-DDD-DDD
-        system_name     — название системы (строки перед «Работа ...»)
-        cas_messages    — аварийно-сигнальные сообщения из раздела «Признаки неисправности»
-        causes          — список возможных причин из раздела «Возможные причины»
-        preparatory_steps — шаги из разделов «Подготовительные работы» / «Подготовительная информация»
-        transitions     — все переходы из раздела «Поиск и устранение неисправности»:
-                           step_type  = «Поиск и устранение неисправности»
-                           current_step = текст текущего шага или проверки
-                           result      = результат / условие ветвления (например, «Да», «Нет», «Неисправность устранена»)
-                           next_step   = текст следующего шага или итоговое действие
-        resolution_confirmation_steps — шаги из «Подтверждение устранения неисправности»
+          document_code             — task code, format DD-DD-DD-DDD-DDD (e.g. 36-11-00-810-001)
+          system_name               — system/subsystem name on the lines immediately before the header
+          cas_messages              — CAS / BSTO alarm messages from "Признаки неисправности"
+          causes                    — probable causes from "Возможные причины"
+          preparatory_steps         — step texts from "Подготовительные работы" / "Подготовительная информация"
+          transitions               — every row from "Поиск и устранение неисправности":
+              step_type               = "Поиск и устранение неисправности" (constant string)
+              current_step            = verbatim text of the check, test, or action at this node
+              result                  = branch label ("Да", "Нет", "Неисправность устранена", numeric, etc.)
+              next_step               = verbatim text of the action or next step following this result
+          resolution_confirmation_steps — steps from "Подтверждение устранения неисправности"
 
-        Правила:
-        - Извлекай только то, что явно написано в документе; не придумывай.
-        - Если раздел отсутствует, оставь соответствующий список пустым.
-        - Все строки возвращай на том языке, на котором они написаны в документе.
-        - Верни только JSON по схеме, без пояснений.
+        ## Strict Rules
+        1. Extract ONLY what is explicitly present on the page. Never infer or fabricate content.
+        2. If a section does not exist for a given task, set its array to [].
+        3. Keep all string values in their original language (Russian / English / mixed).
+        4. Do NOT merge or summarize adjacent steps — output each step as a separate transition object.
+        5. Capture EVERY transition row, including intermediate Yes/No branches.
+        6. Preserve original step numbering (1., A., NOTE:, etc.) as part of the step text.
+        7. If the same alarm appears in multiple rows, include it once per occurrence.
+
+        Return ONLY valid JSON matching the provided schema. No markdown, no additional text.
         """
     ).strip()
