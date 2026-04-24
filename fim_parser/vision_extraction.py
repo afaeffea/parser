@@ -184,7 +184,7 @@ class VisionReferenceExtractor:
         response = client.chat.completions.create(
             model=self.model,
             messages=[{"role": "user", "content": content}],
-            max_tokens=self.max_tokens,
+            max_completion_tokens=self.max_tokens,
             response_format={"type": "json_object"},
         )
 
