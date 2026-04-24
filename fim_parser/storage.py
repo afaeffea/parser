@@ -859,14 +859,30 @@ def record_processing_history(
         ).fetchone()
         template_id = template["id"] if template else None
 
-        connection.execute("DELETE FROM processing_history WHERE document_id = ?", (document["id"],))
-        connection.execute(
-            """
-            INSERT INTO processing_history(document_id, template_id, rules_count, status, csv_exported)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (document["id"], template_id, rules_count, status, int(csv_exported)),
-        )
+        existing = connection.execute(
+            "SELECT id FROM processing_history WHERE document_id = ?",
+            (document["id"],),
+        ).fetchone()
+
+        if existing is None:
+            # First write — set processed_at to now
+            connection.execute(
+                """
+                INSERT INTO processing_history(document_id, template_id, rules_count, status, csv_exported)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (document["id"], template_id, rules_count, status, int(csv_exported)),
+            )
+        else:
+            # Record already exists — update fields but preserve the original processed_at
+            connection.execute(
+                """
+                UPDATE processing_history
+                SET template_id = ?, rules_count = ?, status = ?, csv_exported = ?
+                WHERE document_id = ?
+                """,
+                (template_id, rules_count, status, int(csv_exported), document["id"]),
+            )
 
 def normalize_proxy(proxy: str) -> str:
     """Convert any proxy format to scheme://user:pass@host:port."""
