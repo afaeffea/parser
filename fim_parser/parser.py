@@ -38,6 +38,9 @@ CONTACT_ROW_RE = re.compile(r"^(?:[0-9A-ZА-Я\-‑]+)\s+контакт\b", re.I
 AZS_ROW_RE = re.compile(r"^(?:DB\b|FC[\-‑]?\d+|F\d[\-‑]?\d+|РУ\b|на РУ\b|Обозначение АЗС\b)")
 NOTE_RE = re.compile(r"^ПРИМЕЧАНИЕ\b")
 SYMPTOM_ROW_RE = re.compile(r"^(?P<row>[1-9]\d?)\s+(?P<body>.+)$")
+TABULAR_BSTO_ENTRY_START_RE = re.compile(
+    r"(?P<source>[A-Z][A-Z0-9-]*(?:\s+[A-Z][A-Z0-9-]*){0,2})\s+(?P<index>\d{1,5})\s+"
+)
 TABLE_HEADER_RES = (
     re.compile(r"^Сообщение БСТО$"),
     re.compile(r"^№\s+.+$"),
@@ -1022,24 +1025,8 @@ def normalize_symptom_row(row: str) -> str:
     row = cleanup_text(re.sub(r"^\d+\s+", "", row))
     if not row or is_symptom_table_header(row) or is_secondary_symptom_header_line(row):
         return ""
-    if has_multiple_cas_signatures(row):
+    if has_primary_cas_signature(row):
         return normalize_cas_message(row)
-
-    alarm_first_match = re.match(
-        r"^(?P<alarm>.+?)\s+(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\- ]+)\b",
-        row,
-    )
-    if alarm_first_match:
-        return normalize_cas_message(
-            " ".join(
-                [
-                    alarm_first_match.group("alarm"),
-                    alarm_first_match.group("source"),
-                    alarm_first_match.group("index"),
-                    alarm_first_match.group("fault"),
-                ]
-            )
-        )
 
     source_first_match = re.match(
         r"^(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\-А-Я ]+)\b",
@@ -1205,13 +1192,16 @@ def parse_symptoms_section(lines: list[str]) -> tuple[list[str], list[str], list
 
 
 def has_multiple_cas_signatures(row: str) -> bool:
-    signature_re = re.compile(r"[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
-    return len(signature_re.findall(row)) > 1 or "и/или" in row.lower() or "**" in row
+    return count_tabular_bsto_entries(row) > 1 or "**" in row
 
 
 def has_primary_cas_signature(row: str) -> bool:
-    signature_re = re.compile(r"[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
-    return bool(signature_re.search(row))
+    return count_tabular_bsto_entries(row) > 0
+
+
+def count_tabular_bsto_entries(row: str) -> int:
+    normalized = cleanup_text(row).replace("_", " ")
+    return sum(1 for _ in TABULAR_BSTO_ENTRY_START_RE.finditer(normalized))
 
 
 def is_symptom_table_header(line: str) -> bool:
