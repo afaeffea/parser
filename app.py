@@ -53,6 +53,9 @@ from fim_parser.storage import (
     update_template as update_persisted_template,
     update_rule as update_persisted_rule,
     update_document_record,
+    get_setting,
+    set_setting,
+    get_all_settings,
 )
 
 
@@ -1467,6 +1470,105 @@ def build_template_card(template: dict[str, Any]) -> dict[str, Any]:
         "description": str(template.get("description") or ""),
         "field_names": field_names,
     }
+
+
+
+# ── Settings API ───────────────────────────────────────────────────────────────
+
+@app.get("/api/settings")
+def api_get_settings():
+    s = get_all_settings(["openai_api_key", "openai_proxy", "openai_model"])
+    raw_key = s.get("openai_api_key", "") or os.getenv("OPENAI_API_KEY", "")
+    hint = ""
+    if raw_key and len(raw_key) >= 8:
+        hint = raw_key[:7] + "…" + raw_key[-4:]
+    return jsonify({
+        "api_key_set": bool(raw_key),
+        "api_key_hint": hint,
+        "proxy": s.get("openai_proxy", "") or os.getenv("OPENAI_PROXY", ""),
+        "model": s.get("openai_model", "") or os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+    })
+
+
+@app.post("/api/settings")
+def api_save_settings():
+    data = request.get_json(force=True, silent=True) or {}
+    key_val = str(data.get("api_key", "")).strip()
+    if key_val and "…" not in key_val:
+        set_setting("openai_api_key", key_val)
+    proxy_val = str(data.get("proxy", "")).strip()
+    set_setting("openai_proxy", proxy_val)
+    model_val = str(data.get("model", "")).strip()
+    if model_val:
+        set_setting("openai_model", model_val)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/openai/test")
+def api_test_openai():
+    try:
+        import httpx as _hx
+    except ImportError:
+        return jsonify({"ok": False, "error": "httpx не установлен"}), 500
+    api_key = os.getenv("OPENAI_API_KEY") or get_setting("openai_api_key")
+    if not api_key:
+        return jsonify({"ok": False, "error": "API ключ не настроен"})
+    proxy = os.getenv("OPENAI_PROXY") or get_setting("openai_proxy")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        kw: dict = {"timeout": 12, "headers": headers}
+        if proxy:
+            kw["proxy"] = proxy
+        with _hx.Client(**kw) as client:
+            resp = client.get("https://api.openai.com/v1/models")
+        if resp.status_code == 200:
+            ids = sorted({m["id"] for m in resp.json().get("data", [])
+                          if "gpt" in m.get("id", "").lower()})[:8]
+            return jsonify({"ok": True, "message": "Соединение успешно", "models": ids})
+        err = resp.json().get("error", {}).get("message", f"HTTP {resp.status_code}")
+        return jsonify({"ok": False, "error": err})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)})
+
+
+@app.get("/api/openai/usage")
+def api_openai_usage():
+    try:
+        import httpx as _hx
+    except ImportError:
+        return jsonify({"error": "httpx не установлен"}), 500
+    api_key = os.getenv("OPENAI_API_KEY") or get_setting("openai_api_key")
+    if not api_key:
+        return jsonify({"error": "API ключ не настроен"}), 400
+    proxy = os.getenv("OPENAI_PROXY") or get_setting("openai_proxy")
+    today = datetime.now()
+    start = today.replace(day=1).strftime("%Y-%m-%d")
+    end = today.strftime("%Y-%m-%d")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        kw: dict = {"timeout": 15, "headers": headers}
+        if proxy:
+            kw["proxy"] = proxy
+        with _hx.Client(**kw) as client:
+            u = client.get(
+                f"https://api.openai.com/v1/dashboard/billing/usage"
+                f"?start_date={start}&end_date={end}"
+            )
+            s = client.get("https://api.openai.com/v1/dashboard/billing/subscription")
+        usage = u.json() if u.status_code == 200 else {}
+        sub   = s.json() if s.status_code == 200 else {}
+        cents = float(usage.get("total_usage", 0) or 0)
+        limit = sub.get("hard_limit_usd") or sub.get("system_hard_limit_usd")
+        return jsonify({
+            "used_usd":      round(cents / 100, 4),
+            "limit_usd":     float(limit) if limit is not None else None,
+            "remaining_usd": round(float(limit) - cents / 100, 4) if limit is not None else None,
+            "period_start":  start,
+            "period_end":    end,
+            "daily_costs":   usage.get("daily_costs", []),
+        })
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
 
 
 if __name__ == "__main__":

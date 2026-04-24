@@ -226,6 +226,11 @@ CREATE TABLE IF NOT EXISTS processing_history (
     csv_exported INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
     FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -300,6 +305,11 @@ CREATE TABLE IF NOT EXISTS processing_history (
     csv_exported INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
     FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -857,3 +867,31 @@ def record_processing_history(
             """,
             (document["id"], template_id, rules_count, status, int(csv_exported)),
         )
+
+def get_setting(key: str, default: str = "") -> str:
+    with get_connection() as connection:
+        row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def get_all_settings(keys: list[str] | None = None) -> dict[str, str]:
+    with get_connection() as connection:
+        if keys is not None:
+            placeholders = ", ".join("?" for _ in keys)
+            rows = connection.execute(
+                f"SELECT key, value FROM settings WHERE key IN ({placeholders})",
+                keys,
+            ).fetchall()
+        else:
+            rows = connection.execute("SELECT key, value FROM settings").fetchall()
+    return {row["key"]: row["value"] for row in rows}
+

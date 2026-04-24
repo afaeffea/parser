@@ -47,6 +47,7 @@
         <button type="button" class="topbar__link" data-nav-target="templates">Шаблоны</button>
         <button type="button" class="topbar__link" data-nav-target="extraction">Извлечение</button>
         <button type="button" class="topbar__link" data-nav-target="history">История</button>
+        <button type="button" class="topbar__link" data-nav-target="settings">Настройки</button>
       </nav>
 
       <div class="topbar__user">{{ role_label }}</div>
@@ -440,6 +441,74 @@
           </div>
         </div>
       </section>
+
+      <section class="view" data-view="settings">
+        <div class="view-head">
+          <div>
+            <h1>Настройки</h1>
+            <p>API-ключ OpenAI, прокси и статистика использования.</p>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <!-- API ключ -->
+          <div class="settings-card">
+            <h2 class="settings-card__title">🔑 OpenAI API</h2>
+            <div class="settings-field">
+              <label class="field-label" for="s-api-key">API Ключ</label>
+              <div class="api-key-row">
+                <input type="password" id="s-api-key" class="field-input" placeholder="sk-…" autocomplete="off">
+                <button type="button" class="button button--ghost button--small" id="s-api-key-toggle" title="Показать/скрыть">👁</button>
+              </div>
+              <p class="settings-hint" id="s-api-key-hint">—</p>
+            </div>
+            <div class="settings-field">
+              <label class="field-label" for="s-model">Модель</label>
+              <input type="text" id="s-model" class="field-input" placeholder="gpt-5.4">
+            </div>
+            <div class="settings-actions">
+              <button type="button" class="button button--ghost button--small" id="s-test-api">⚡ Проверить соединение</button>
+              <button type="button" class="button button--dark button--small" id="s-save-api">💾 Сохранить</button>
+            </div>
+            <p class="settings-status is-hidden" id="s-api-status" hidden></p>
+            <div class="settings-models is-hidden" id="s-models-list" hidden>
+              <span class="settings-hint">GPT-модели на аккаунте:</span>
+              <div class="settings-models__chips" id="s-models-chips"></div>
+            </div>
+          </div>
+
+          <!-- Прокси -->
+          <div class="settings-card">
+            <h2 class="settings-card__title">🌐 Прокси</h2>
+            <div class="settings-field">
+              <label class="field-label" for="s-proxy">URL Прокси</label>
+              <input type="text" id="s-proxy" class="field-input"
+                     placeholder="http://user:pass@host:port">
+              <p class="settings-hint">Поддерживаются HTTP, HTTPS, SOCKS4, SOCKS5</p>
+            </div>
+            <div class="settings-actions">
+              <button type="button" class="button button--ghost button--small" id="s-test-proxy">⚡ Проверить прокси</button>
+              <button type="button" class="button button--dark button--small" id="s-save-proxy">💾 Сохранить</button>
+            </div>
+            <p class="settings-status is-hidden" id="s-proxy-status" hidden></p>
+          </div>
+        </div>
+
+        <!-- Статистика -->
+        <div class="settings-card settings-card--full" style="margin-top:1rem">
+          <div class="settings-card__head">
+            <h2 class="settings-card__title">📊 Статистика API OpenAI</h2>
+            <div style="display:flex;gap:.5rem;align-items:center">
+              <span class="settings-hint" id="s-usage-period"></span>
+              <button type="button" class="button button--ghost button--small" id="s-refresh-usage">↺ Обновить</button>
+            </div>
+          </div>
+          <div id="s-usage-content">
+            <p class="settings-hint" style="padding:.75rem 0">Нажмите «Обновить» для загрузки данных об использовании.</p>
+          </div>
+        </div>
+      </section>
+
     </main>
 
     <div class="toast-container" id="toast-container"></div>
@@ -861,7 +930,7 @@
         const _resultJobId = _urlParams.get("result");
         const _hashView = window.location.hash ? window.location.hash.slice(1) : "";
         const initialView = _resultJobId ? "history" : (_hashView || "documents");
-        activateView(["documents", "templates", "extraction", "knowledge", "history"].includes(initialView) ? initialView : "documents");
+        activateView(["documents", "templates", "extraction", "knowledge", "history", "settings"].includes(initialView) ? initialView : "documents");
         if (_resultJobId) {
           window.setTimeout(() => window.openHistoryResult?.(_resultJobId), 150);
         }
@@ -1402,5 +1471,170 @@
         });
       })();
     </script>
+
+    <script>
+      (() => {
+        const byId = id => document.getElementById(id);
+
+        async function loadSettings() {
+          try {
+            const r = await fetch('/api/settings');
+            const d = await r.json();
+            const hint = byId('s-api-key-hint');
+            if (hint) hint.textContent = d.api_key_set ? `Текущий: ${d.api_key_hint}` : 'Не настроен';
+            const m = byId('s-model'); if (m) m.value = d.model || '';
+            const p = byId('s-proxy'); if (p) p.value = d.proxy || '';
+          } catch(_) {}
+        }
+
+        function showStatus(id, ok, msg) {
+          const el = byId(id);
+          if (!el) return;
+          el.textContent = msg;
+          el.hidden = false; el.classList.remove('is-hidden');
+          el.className = `settings-status settings-status--${ok ? 'ok' : 'err'}`;
+          setTimeout(() => { el.hidden = true; el.classList.add('is-hidden'); }, 5000);
+        }
+
+        // Toggle key visibility
+        byId('s-api-key-toggle')?.addEventListener('click', () => {
+          const inp = byId('s-api-key');
+          if (!inp) return;
+          inp.type = inp.type === 'password' ? 'text' : 'password';
+        });
+
+        // Save API
+        byId('s-save-api')?.addEventListener('click', async () => {
+          const key   = byId('s-api-key')?.value.trim() || '';
+          const model = byId('s-model')?.value.trim()   || '';
+          try {
+            const r = await fetch('/api/settings', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({ api_key: key, model }),
+            });
+            const d = await r.json();
+            showStatus('s-api-status', d.ok, d.ok ? '✓ Сохранено' : `✗ ${d.error}`);
+            if (d.ok) { if (byId('s-api-key')) byId('s-api-key').value = ''; loadSettings(); }
+          } catch(e) { showStatus('s-api-status', false, `✗ ${e.message}`); }
+        });
+
+        // Save Proxy
+        byId('s-save-proxy')?.addEventListener('click', async () => {
+          const proxy = byId('s-proxy')?.value.trim() || '';
+          try {
+            const r = await fetch('/api/settings', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({ proxy }),
+            });
+            const d = await r.json();
+            showStatus('s-proxy-status', d.ok, d.ok ? '✓ Сохранено' : `✗ ${d.error}`);
+          } catch(e) { showStatus('s-proxy-status', false, `✗ ${e.message}`); }
+        });
+
+        // Test connection (also tests proxy)
+        byId('s-test-api')?.addEventListener('click', async () => {
+          const btn = byId('s-test-api');
+          btn.disabled = true; btn.textContent = '…';
+          // Temporarily save if key is filled
+          const key = byId('s-api-key')?.value.trim();
+          if (key && !key.includes('…')) {
+            await fetch('/api/settings', {
+              method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({ api_key: key })
+            });
+          }
+          try {
+            const r = await fetch('/api/openai/test', { method: 'POST' });
+            const d = await r.json();
+            showStatus('s-api-status', d.ok, d.ok ? `✓ ${d.message}` : `✗ ${d.error}`);
+            const mList = byId('s-models-list');
+            const mChips = byId('s-models-chips');
+            if (d.ok && d.models?.length && mList && mChips) {
+              mChips.innerHTML = d.models.map(m =>
+                `<span class="model-chip">${m}</span>`).join('');
+              mList.hidden = false; mList.classList.remove('is-hidden');
+            }
+          } catch(e) { showStatus('s-api-status', false, `✗ ${e.message}`); }
+          btn.disabled = false; btn.textContent = '⚡ Проверить соединение';
+        });
+
+        // Test proxy (reuse API test which goes through proxy)
+        byId('s-test-proxy')?.addEventListener('click', async () => {
+          const btn = byId('s-test-proxy');
+          btn.disabled = true; btn.textContent = '…';
+          const proxy = byId('s-proxy')?.value.trim();
+          if (proxy !== undefined) {
+            await fetch('/api/settings', {
+              method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({ proxy })
+            });
+          }
+          try {
+            const r = await fetch('/api/openai/test', { method: 'POST' });
+            const d = await r.json();
+            showStatus('s-proxy-status', d.ok,
+              d.ok ? '✓ Прокси работает, соединение успешно' : `✗ ${d.error}`);
+          } catch(e) { showStatus('s-proxy-status', false, `✗ ${e.message}`); }
+          btn.disabled = false; btn.textContent = '⚡ Проверить прокси';
+        });
+
+        // Load usage
+        byId('s-refresh-usage')?.addEventListener('click', async () => {
+          const btn = byId('s-refresh-usage');
+          btn.disabled = true; btn.textContent = '…';
+          try {
+            const r = await fetch('/api/openai/usage');
+            const d = await r.json();
+            const el = byId('s-usage-content');
+            const per = byId('s-usage-period');
+            if (d.error) {
+              if (el) el.innerHTML = `<p class="settings-hint" style="color:var(--red);padding:.75rem 0">✗ ${d.error}</p>`;
+            } else {
+              if (per) per.textContent = `${d.period_start} — ${d.period_end}`;
+              const used = d.used_usd?.toFixed(4) ?? '—';
+              const limit = d.limit_usd != null ? '$' + d.limit_usd.toFixed(2) : '—';
+              const left  = d.remaining_usd != null ? '$' + d.remaining_usd.toFixed(2) : '—';
+              const pct   = d.limit_usd ? Math.min(100, (d.used_usd / d.limit_usd) * 100) : 0;
+              const tone  = pct > 80 ? 'danger' : pct > 50 ? 'warning' : 'success';
+              if (el) el.innerHTML = `
+                <div class="usage-stats">
+                  <div class="usage-stat">
+                    <span class="usage-stat__label">Потрачено (этот месяц)</span>
+                    <strong class="usage-stat__value">$${used}</strong>
+                  </div>
+                  <div class="usage-stat">
+                    <span class="usage-stat__label">Лимит</span>
+                    <strong class="usage-stat__value">${limit}</strong>
+                  </div>
+                  <div class="usage-stat">
+                    <span class="usage-stat__label">Остаток</span>
+                    <strong class="usage-stat__value usage-stat__value--${tone}">${left}</strong>
+                  </div>
+                </div>
+                ${d.limit_usd ? `
+                <div class="usage-bar-wrap">
+                  <div class="usage-bar">
+                    <div class="usage-bar__fill usage-bar__fill--${tone}" style="width:${pct.toFixed(1)}%"></div>
+                  </div>
+                  <span class="usage-bar__label">${pct.toFixed(1)}% использовано</span>
+                </div>` : ''}
+              `;
+            }
+          } catch(e) {
+            const el = byId('s-usage-content');
+            if (el) el.innerHTML = `<p class="settings-hint" style="color:var(--red);padding:.75rem 0">✗ ${e.message}</p>`;
+          }
+          btn.disabled = false; btn.textContent = '↺ Обновить';
+        });
+
+        // Auto-load when settings tab is activated
+        document.querySelectorAll('[data-nav-target="settings"]').forEach(btn => {
+          btn.addEventListener('click', loadSettings);
+        });
+      })();
+    </script>
+
   </body>
 </html>

@@ -425,16 +425,20 @@ class ParserAdaptationAnalyzer:
         return payload
 
     def _build_client(self) -> Any:
-        api_key = os.getenv("OPENAI_API_KEY")
+        from .storage import get_setting as _gs
+        api_key = os.getenv("OPENAI_API_KEY") or _gs("openai_api_key")
         if not api_key:
-            raise RuntimeError("Не найден OPENAI_API_KEY. Укажите ключ API для LLM-анализа.")
+            raise RuntimeError("Не найден OPENAI_API_KEY. Укажите ключ API в разделе Настройки.")
 
         try:
             from openai import OpenAI
+            import httpx as _httpx
         except ImportError as exc:
             raise RuntimeError("Не установлена библиотека openai. Выполните установку зависимостей.") from exc
 
-        return OpenAI(api_key=api_key)
+        proxy = os.getenv("OPENAI_PROXY") or _gs("openai_proxy")
+        http_client = _httpx.Client(proxy=proxy, timeout=DEFAULT_TIMEOUT_SEC) if proxy else None
+        return OpenAI(api_key=api_key, http_client=http_client)
 
     def _upload_pdf_excerpt(self, client: Any, excerpt_path: Path) -> str:
         with excerpt_path.open("rb") as handle:
