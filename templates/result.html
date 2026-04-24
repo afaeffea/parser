@@ -52,6 +52,14 @@
         max-height: none;
         border-radius: 0;
       }
+      .sheet-table thead th[data-col-index] {
+        cursor: pointer;
+        user-select: none;
+        outline: none;
+      }
+      .sheet-table thead th[data-col-index]:hover { background: #eef2ff; }
+      .sheet-table thead th.col--selected { background: #dbeafe !important; }
+      .sheet-table tbody td.col--selected { background: #eff6ff; }
     </style>
   </head>
   <body class="dashboard-body">
@@ -110,7 +118,7 @@
         {% elif metadata.get('llm_analysis_enabled') %}
           {% set compat = metadata.get('analysis_compatibility', '') | lower %}
           {% set task_count = metadata.get('analysis_task_count', 0) %}
-          {% if compat == 'full' %}
+          {% if compat in ['compatible', 'full'] %}
           <div class="warning-banner warning-banner--success">
             ✓ Документ полностью соответствует стандарту FIM 2022. LLM подтвердил структуру без изменений.
           </div>
@@ -118,7 +126,7 @@
           <div class="warning-banner">
             LLM адаптировал {{ task_count }} {{ task_count | pluralize('раздел', 'раздела', 'разделов') }}, структура которых отличалась от стандарта FIM 2022. Данные в CSV скорректированы автоматически.
           </div>
-          {% elif compat == 'minimal' %}
+          {% elif compat in ['needs_rewrite', 'minimal'] %}
           <div class="warning-banner warning-banner--danger">
             Документ существенно отличается от стандарта FIM 2022. LLM скорректировал {{ task_count }} {{ task_count | pluralize('раздел', 'раздела', 'разделов') }}. Рекомендуется проверить CSV вручную.
           </div>
@@ -134,12 +142,17 @@
           <div class="sheet-tabs">
             <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
             <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
+            {% if has_adaptive_csv %}
+            <button class="sheet-tab" data-sheet-tab="adaptive">ADAPTIVE — Авто-адаптация</button>
+            {% endif %}
           </div>
           <div class="sheet-toolbar">
             <span class="sheet-toolbar__title" id="sheet-filename">Загрузка…</span>
             <span class="sheet-toolbar__dirty is-hidden" id="sheet-dirty-badge" hidden>● Несохранённые</span>
             <button class="button button--ghost button--small" id="sheet-add-row">+ Строка</button>
             <button class="button button--ghost button--small" id="sheet-del-row" style="color:var(--red)">− Строка</button>
+            <button class="button button--ghost button--small" id="sheet-add-col">+ Столбец</button>
+            <button class="button button--ghost button--small" id="sheet-del-col" style="color:var(--red)">− Столбец</button>
             <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
             <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
             {% if metadata.get('llm_analysis_enabled') %}
@@ -256,6 +269,8 @@
         const saveBtn    = document.getElementById("sheet-save");
         const addRowBtn  = document.getElementById("sheet-add-row");
         const delRowBtn  = document.getElementById("sheet-del-row");
+        const addColBtn  = document.getElementById("sheet-add-col");
+        const delColBtn  = document.getElementById("sheet-del-col");
         const dlBtn      = document.getElementById("sheet-download");
         const saveTplBtn = document.getElementById("sheet-save-tpl");
         const fsBtn      = document.getElementById("sheet-fullscreen");
@@ -265,6 +280,7 @@
         let currentFilename = "";
         let originalData    = [];
         let selectedRow     = -1;
+        let selectedCol     = -1;
 
         // ── Fullscreen toggle ─────────────────────────────────────────────
         fsBtn.addEventListener("click", () => {
@@ -293,6 +309,10 @@
           dirtyBadge.classList.add("is-hidden");
           document.querySelectorAll(".sheet-cell.is-dirty").forEach(c => c.classList.remove("is-dirty"));
         }
+        function setDirty() {
+          dirtyBadge.hidden = false;
+          dirtyBadge.classList.remove("is-hidden");
+        }
 
         function collectRows() {
           const tbody = wrap.querySelector("tbody");
@@ -300,6 +320,52 @@
           return Array.from(tbody.querySelectorAll("tr")).map(tr =>
             Array.from(tr.querySelectorAll(".sheet-cell")).map(c => c.textContent)
           );
+        }
+
+        function collectHeaders() {
+          return Array.from(wrap.querySelectorAll("thead th[data-col-index]"))
+            .map(th => th.textContent.trim());
+        }
+
+        function buildColHeader(h, ci) {
+          const th = document.createElement("th");
+          th.contentEditable = "true";
+          th.textContent = h;
+          th.dataset.colIndex = ci;
+          th.addEventListener("click", e => { e.stopPropagation(); selectCol(ci); });
+          th.addEventListener("input", setDirty);
+          th.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); } });
+          return th;
+        }
+
+        function buildCellDiv(ri, ci, value) {
+          const div = document.createElement("div");
+          div.className = "sheet-cell";
+          div.contentEditable = "true";
+          div.textContent = value ?? "";
+          div.dataset.row = ri;
+          div.dataset.col = ci;
+          div.addEventListener("input", () => {
+            const orig = originalData[ri]?.[ci] ?? "";
+            div.classList.toggle("is-dirty", div.textContent !== orig);
+            const anyDirty = !!wrap.querySelector(".sheet-cell.is-dirty");
+            dirtyBadge.hidden = !anyDirty;
+            dirtyBadge.classList.toggle("is-hidden", !anyDirty);
+          });
+          div.addEventListener("keydown", e => {
+            if (e.key === "Tab") {
+              e.preventDefault();
+              (wrap.querySelector(`[data-row="${ri}"][data-col="${ci+1}"]`) ||
+               wrap.querySelector(`[data-row="${ri+1}"][data-col="0"]`))?.focus();
+            } else if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              wrap.querySelector(`[data-row="${ri+1}"][data-col="${ci}"]`)?.focus();
+            } else if (e.key === "Escape") {
+              div.textContent = originalData[ri]?.[ci] ?? "";
+              div.classList.remove("is-dirty");
+            }
+          });
+          return div;
         }
 
         function buildRow(ri, row, colCount) {
@@ -311,34 +377,9 @@
           rn.addEventListener("click", () => selectRow(ri));
           tr.appendChild(rn);
           for (let ci = 0; ci < colCount; ci++) {
-            const td  = document.createElement("td");
-            const div = document.createElement("div");
-            div.className = "sheet-cell";
-            div.contentEditable = "true";
-            div.textContent = (row[ci] ?? "");
-            div.dataset.row = ri;
-            div.dataset.col = ci;
-            div.addEventListener("input", () => {
-              const orig = originalData[ri]?.[ci] ?? "";
-              div.classList.toggle("is-dirty", div.textContent !== orig);
-              const anyDirty = !!wrap.querySelector(".sheet-cell.is-dirty");
-              dirtyBadge.hidden = !anyDirty;
-              dirtyBadge.classList.toggle("is-hidden", !anyDirty);
-            });
-            div.addEventListener("keydown", e => {
-              if (e.key === "Tab") {
-                e.preventDefault();
-                (wrap.querySelector(`[data-row="${ri}"][data-col="${ci+1}"]`) ||
-                 wrap.querySelector(`[data-row="${ri+1}"][data-col="0"]`))?.focus();
-              } else if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                wrap.querySelector(`[data-row="${ri+1}"][data-col="${ci}"]`)?.focus();
-              } else if (e.key === "Escape") {
-                div.textContent = originalData[ri]?.[ci] ?? "";
-                div.classList.remove("is-dirty");
-              }
-            });
-            td.appendChild(div);
+            const td = document.createElement("td");
+            if (ci === selectedCol) td.classList.add("col--selected");
+            td.appendChild(buildCellDiv(ri, ci, row[ci]));
             tr.appendChild(td);
           }
           return tr;
@@ -350,9 +391,32 @@
           if (tr) { tr.classList.add("sheet-row--selected"); selectedRow = ri; }
         }
 
+        function selectCol(ci) {
+          wrap.querySelectorAll("th.col--selected, td.col--selected").forEach(el => el.classList.remove("col--selected"));
+          selectedCol = ci;
+          const th = wrap.querySelector(`th[data-col-index="${ci}"]`);
+          if (th) th.classList.add("col--selected");
+          wrap.querySelectorAll(`.sheet-cell[data-col="${ci}"]`).forEach(c => c.closest("td").classList.add("col--selected"));
+        }
+
+        function reindexColHeaders() {
+          wrap.querySelectorAll("thead th[data-col-index]").forEach((th, i) => { th.dataset.colIndex = i; });
+        }
+
+        function reindexCells() {
+          wrap.querySelectorAll("tbody tr").forEach((tr, ri) => {
+            tr.dataset.rowIndex = ri;
+            const rn = tr.querySelector(".sheet-rownum");
+            if (rn) rn.textContent = ri + 1;
+            tr.querySelectorAll(".sheet-cell").forEach((c, ci) => { c.dataset.row = ri; c.dataset.col = ci; });
+          });
+        }
+
         function renderTable(headers, rows) {
           currentHeaders = headers;
           originalData   = rows.map(r => [...r]);
+          selectedRow    = -1;
+          selectedCol    = -1;
           const table = document.createElement("table");
           table.className = "sheet-table";
           const thead = document.createElement("thead");
@@ -360,7 +424,7 @@
           const rnTh  = document.createElement("th");
           rnTh.textContent = "#";
           htr.appendChild(rnTh);
-          headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; htr.appendChild(th); });
+          headers.forEach((h, ci) => htr.appendChild(buildColHeader(h, ci)));
           thead.appendChild(htr);
           table.appendChild(thead);
           const tbody = document.createElement("tbody");
@@ -369,7 +433,6 @@
           wrap.innerHTML = "";
           wrap.appendChild(table);
           clearDirty();
-          selectedRow = -1;
         }
 
         async function loadSheet(type) {
@@ -394,21 +457,22 @@
           }
         }
 
-        // Load the default sheet on page load
         loadSheet("op");
 
         saveBtn.addEventListener("click", async () => {
           saveBtn.disabled = true;
           saveBtn.textContent = "Сохраняем…";
           try {
-            const rows = collectRows();
+            const headers = collectHeaders();
+            const rows    = collectRows();
             const res  = await fetch(`/editor/${JOB_ID}/${currentType}`, {
               method: "POST",
               headers: { "Content-Type": "application/json", Accept: "application/json" },
-              body: JSON.stringify({ headers: currentHeaders, rows }),
+              body: JSON.stringify({ headers, rows }),
             });
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.error || "Ошибка");
+            currentHeaders = headers;
             originalData = rows.map(r => [...r]);
             clearDirty();
             window.showToast(`Сохранено: ${data.rows_saved} строк`, "success");
@@ -428,25 +492,20 @@
           a.click();
         });
 
-        // Insert new row after the currently selected row (or append if none selected)
+        // ── Row operations ────────────────────────────────────────────────
         addRowBtn.addEventListener("click", () => {
           const tbody = wrap.querySelector("tbody");
           if (!tbody) return;
+          const colCount = collectHeaders().length;
           const insertAt = selectedRow >= 0 ? selectedRow + 1 : tbody.rows.length;
-          const emptyRow = new Array(currentHeaders.length).fill("");
+          const emptyRow = new Array(colCount).fill("");
           originalData.splice(insertAt, 0, emptyRow);
-          const tr = buildRow(insertAt, emptyRow, currentHeaders.length);
+          const tr = buildRow(insertAt, emptyRow, colCount);
           const refRow = tbody.rows[insertAt];
           refRow ? tbody.insertBefore(tr, refRow) : tbody.appendChild(tr);
-          // Renumber all rows after insertion
-          Array.from(tbody.rows).forEach((row, i) => {
-            row.dataset.rowIndex = i;
-            const rn = row.querySelector(".sheet-rownum");
-            if (rn) rn.textContent = i + 1;
-            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
-          });
+          reindexCells();
           tr.querySelector(".sheet-cell")?.focus();
-          markDirty(tr.querySelector(".sheet-cell") || tr.firstChild);
+          setDirty();
         });
 
         delRowBtn.addEventListener("click", () => {
@@ -455,15 +514,68 @@
           if (!tbody) return;
           const tr = tbody.querySelector(`tr[data-row-index="${selectedRow}"]`);
           if (tr) { tr.remove(); originalData.splice(selectedRow, 1); }
-          Array.from(tbody.rows).forEach((row, i) => {
-            row.dataset.rowIndex = i;
-            const rn = row.querySelector(".sheet-rownum");
-            if (rn) rn.textContent = i + 1;
-            row.querySelectorAll(".sheet-cell").forEach(c => c.dataset.row = i);
-          });
+          reindexCells();
           selectedRow = -1;
-          dirtyBadge.hidden = false;
-          dirtyBadge.classList.remove("is-hidden");
+          setDirty();
+        });
+
+        // ── Column operations ─────────────────────────────────────────────
+        addColBtn.addEventListener("click", () => {
+          const tbody = wrap.querySelector("tbody");
+          const thead = wrap.querySelector("thead tr");
+          if (!thead) return;
+          const curHeaders = collectHeaders();
+          const insertAt = selectedCol >= 0 ? selectedCol + 1 : curHeaders.length;
+          const newName = "Столбец";
+
+          // Insert header
+          const newTh = buildColHeader(newName, insertAt);
+          const ths = Array.from(thead.querySelectorAll("th[data-col-index]"));
+          ths[insertAt] ? thead.insertBefore(newTh, ths[insertAt]) : thead.appendChild(newTh);
+
+          // Insert cell in every row
+          if (tbody) {
+            Array.from(tbody.rows).forEach((tr, ri) => {
+              const cells = Array.from(tr.querySelectorAll("td")).slice(1);
+              const newTd = document.createElement("td");
+              newTd.appendChild(buildCellDiv(ri, insertAt, ""));
+              cells[insertAt] ? tr.insertBefore(newTd, cells[insertAt]) : tr.appendChild(newTd);
+              originalData[ri] = originalData[ri] || [];
+              originalData[ri].splice(insertAt, 0, "");
+            });
+          }
+
+          reindexColHeaders();
+          reindexCells();
+          setDirty();
+          selectCol(insertAt);
+          newTh.focus();
+        });
+
+        delColBtn.addEventListener("click", () => {
+          if (selectedCol < 0) { window.showToast("Кликните на заголовок столбца для выбора.", "info"); return; }
+          const curHeaders = collectHeaders();
+          if (curHeaders.length <= 1) { window.showToast("Нельзя удалить последний столбец.", "info"); return; }
+          const ci = selectedCol;
+
+          // Remove header
+          const th = wrap.querySelector(`th[data-col-index="${ci}"]`);
+          if (th) th.remove();
+
+          // Remove cell in every row
+          const tbody = wrap.querySelector("tbody");
+          if (tbody) {
+            Array.from(tbody.rows).forEach((tr, ri) => {
+              const cells = Array.from(tr.querySelectorAll("td")).slice(1);
+              if (cells[ci]) cells[ci].remove();
+              originalData[ri]?.splice(ci, 1);
+            });
+          }
+
+          reindexColHeaders();
+          reindexCells();
+          selectedCol = -1;
+          setDirty();
         });
 
         tabs.forEach(tab => {
