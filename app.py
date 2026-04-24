@@ -800,7 +800,8 @@ def process_job(
             op_rows = write_op_csv(work_items, op_path)
 
         if run_llm_analysis:
-            analyzer = ParserAdaptationAnalyzer()
+            llm_model = get_setting("openai_model") or os.getenv("OPENAI_ANALYSIS_MODEL", "o3")
+            analyzer = ParserAdaptationAnalyzer(model=llm_model)
             local_summary = build_local_parse_summary(pdf_path.name, work_items, parse_error or None)
             cb = lambda stage_key: update_job_metadata(job_dir, **stage_fields(stage_key))
             log_path  = job_dir / "llm_log.jsonl"

@@ -16,7 +16,7 @@ from .models import WorkItem
 
 load_project_env()
 
-DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.5")
+DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "o3")
 DEFAULT_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "high")
 DEFAULT_TEMPERATURE_RAW = os.getenv("OPENAI_ANALYSIS_TEMPERATURE", "0.1")
 DEFAULT_PAGE_LIMIT = int(os.getenv("OPENAI_ANALYSIS_PAGE_LIMIT", "300"))
@@ -473,7 +473,6 @@ class ParserAdaptationAnalyzer:
     ) -> dict:
         payload: dict[str, Any] = {
             "model": self.model,
-            "reasoning": {"effort": self.reasoning_effort, "summary": "detailed"},
             "input": [
                 {
                     "role": "user",
@@ -492,6 +491,8 @@ class ParserAdaptationAnalyzer:
                 }
             },
         }
+        if is_reasoning_model(self.model):
+            payload["reasoning"] = {"effort": self.reasoning_effort, "summary": "detailed"}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         return payload
@@ -597,7 +598,6 @@ class ParserAdaptationAnalyzer:
 
         request_payload: dict[str, Any] = {
             "model": self.model,
-            "reasoning": {"effort": self.reasoning_effort},
             "background": self.background,
             "input": [
                 {
@@ -617,6 +617,8 @@ class ParserAdaptationAnalyzer:
                 }
             },
         }
+        if is_reasoning_model(self.model):
+            request_payload["reasoning"] = {"effort": self.reasoning_effort}
         if self.temperature is not None:
             request_payload["temperature"] = self.temperature
 
@@ -806,6 +808,12 @@ def resolve_temperature(value: float | str | None) -> float | None:
     if not stripped:
         return None
     return float(stripped)
+
+
+def is_reasoning_model(model: str) -> bool:
+    """True for o1, o1-mini, o3, o3-mini, o4-mini, etc."""
+    import re
+    return bool(re.match(r"^o\d", model.strip().lower()))
 
 
 def should_retry_without_temperature(exc: Exception) -> bool:
