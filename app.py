@@ -16,8 +16,13 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 
 from fim_parser import Fim2010Parser
 from fim_parser.csv_export import (
+    ADAPTIVE_LLM_EXPORT_CSV,
+    ADAPTIVE_LLM_EXPORT_JSON,
     OP_HEADER,
+    build_adaptive_llm_export,
     split_fim22_symptom,
+    work_items_to_llm_dicts,
+    write_adaptive_llm_csv,
     write_exman_csv,
     write_exman_csv_from_llm_data,
     write_op_csv,
@@ -405,15 +410,17 @@ def result(job_id: str):
     metadata = load_job_metadata(job_dir)
     _hidden_names = {"llm_log.jsonl", "llm_chat.txt"}
     _hidden_suffixes = {".pdf", ".zip"}
-    files = [
+    visible_files = [
         f for f in list_job_files(job_dir)
         if f not in _hidden_names and not any(f.endswith(s) for s in _hidden_suffixes)
     ]
+    has_adaptive_csv = any(name.startswith("adaptive_") and name.endswith(".csv") for name in visible_files)
     return render_template(
         "result.html",
         job_id=job_id,
-        files=files,
+        files=visible_files,
         metadata=metadata,
+        has_adaptive_csv=has_adaptive_csv,
         dashboard=build_dashboard_state(selected_job_id=job_id),
         role_label=ROLE_LABEL,
     )
@@ -430,17 +437,15 @@ def download(job_id: str, filename: str):
 @app.get("/editor/<job_id>/<file_type>")
 def csv_editor_data(job_id: str, file_type: str):
     """Return CSV content as JSON {filename, headers, rows} for the in-browser editor."""
-    if file_type not in ("op", "exman"):
+    if file_type not in ("op", "exman", "adaptive"):
         abort(400)
     job_dir = GENERATED_DIR / job_id
     if not job_dir.exists():
         abort(404)
 
+    metadata = load_job_metadata(job_dir)
     files = list_job_files(job_dir)
-    if file_type == "op":
-        csv_name = first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
-    else:
-        csv_name = first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+    csv_name = resolve_editor_csv_name(files, metadata, file_type)
 
     if not csv_name:
         return jsonify({"filename": None, "headers": [], "rows": []})
@@ -460,7 +465,7 @@ def csv_editor_data(job_id: str, file_type: str):
 @app.post("/editor/<job_id>/<file_type>")
 def csv_editor_save(job_id: str, file_type: str):
     """Persist edited CSV rows back to disk."""
-    if file_type not in ("op", "exman"):
+    if file_type not in ("op", "exman", "adaptive"):
         abort(400)
     job_dir = GENERATED_DIR / job_id
     if not job_dir.exists():
@@ -470,11 +475,9 @@ def csv_editor_save(job_id: str, file_type: str):
     if not payload or "headers" not in payload or "rows" not in payload:
         return jsonify({"error": "Неверный формат данных."}), 400
 
+    metadata = load_job_metadata(job_dir)
     files = list_job_files(job_dir)
-    if file_type == "op":
-        csv_name = first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
-    else:
-        csv_name = first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+    csv_name = resolve_editor_csv_name(files, metadata, file_type)
 
     if not csv_name:
         return jsonify({"error": "CSV-файл не найден."}), 404
@@ -490,6 +493,18 @@ def csv_editor_save(job_id: str, file_type: str):
         return jsonify({"error": str(exc)}), 500
 
     return jsonify({"ok": True, "rows_saved": len(payload["rows"])})
+
+
+def resolve_editor_csv_name(files: list[str], metadata: dict[str, Any], file_type: str) -> str:
+    if file_type == "op":
+        return first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
+    if file_type == "exman":
+        return first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+
+    explicit = str(metadata.get("adaptive_csv_filename") or "").strip()
+    if explicit and explicit in files:
+        return explicit
+    return first_matching(files, lambda n: n.startswith("adaptive_") and n.endswith(".csv"))
 
 
 @app.get("/llm-chat/<job_id>")
@@ -702,6 +717,7 @@ def process_job(
     analysis_task_count = 0
     exman_rows = 0
     op_rows = 0
+    adaptive_rows = 0
     work_items = []
     profile_updated = False
 
@@ -731,8 +747,12 @@ def process_job(
     section_code = work_items[0].document_code.split("-")[0] if work_items else "analysis"
     exman_name = f"exman_rrj95.{section_code}.csv"
     op_name = f"op_rrj95.{section_code}.csv"
+    adaptive_csv_name = ADAPTIVE_LLM_EXPORT_CSV
+    adaptive_json_name = ADAPTIVE_LLM_EXPORT_JSON
     exman_path = job_dir / exman_name
     op_path = job_dir / op_name
+    adaptive_csv_path = job_dir / adaptive_csv_name
+    adaptive_json_path = job_dir / adaptive_json_name
     zip_path = job_dir / f"rrj95_{section_code}_{job_id}.zip"
 
     update_job_metadata(
@@ -802,6 +822,16 @@ def process_job(
                         update_job_metadata(job_dir, **stage_fields("writing_csv"))
                         exman_rows = write_exman_csv_from_llm_data(llm_items, exman_path)
                         op_rows = write_op_csv_from_llm_data(llm_items, op_path)
+                        adaptive_columns, adaptive_rows_payload = build_adaptive_llm_export(llm_items)
+                        adaptive_rows = write_adaptive_llm_csv(adaptive_columns, adaptive_rows_payload, adaptive_csv_path)
+                        adaptive_json_path.write_text(
+                            json.dumps(
+                                {"columns": adaptive_columns, "rows": adaptive_rows_payload},
+                                ensure_ascii=False,
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
                     write_analysis_artifacts(job_dir, report)
                     analysis_summary = report.get("summary", "")
                     analysis_compatibility = report.get("compatibility_assessment", "")
@@ -831,6 +861,19 @@ def process_job(
                     if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
                         reload_patterns()
                         profile_updated = True
+                    if work_items:
+                        adaptive_columns, adaptive_rows_payload = build_adaptive_llm_export(
+                            work_items_to_llm_dicts(work_items)
+                        )
+                        adaptive_rows = write_adaptive_llm_csv(adaptive_columns, adaptive_rows_payload, adaptive_csv_path)
+                        adaptive_json_path.write_text(
+                            json.dumps(
+                                {"columns": adaptive_columns, "rows": adaptive_rows_payload},
+                                ensure_ascii=False,
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
                 except Exception as exc:
                     analysis_error = str(exc)
 
@@ -847,7 +890,13 @@ def process_job(
             )
 
         update_job_metadata(job_dir, **stage_fields("archiving"))
-        build_zip_archive(job_dir, zip_path, exman_path, op_path)
+        build_zip_archive(
+            job_dir,
+            zip_path,
+            exman_path,
+            op_path,
+            extra_paths=[adaptive_csv_path, adaptive_json_path],
+        )
     except Exception as exc:
         return fail_job(
             job_dir,
@@ -858,6 +907,7 @@ def process_job(
             works=len(work_items),
             exman_rows=exman_rows,
             op_rows=op_rows,
+            adaptive_rows=adaptive_rows,
             section_code=section_code,
             template_code=template_code,
         )
@@ -882,6 +932,9 @@ def process_job(
             "analysis_summary": analysis_summary,
             "analysis_compatibility": analysis_compatibility,
             "analysis_task_count": analysis_task_count,
+            "adaptive_rows": adaptive_rows,
+            "adaptive_csv_filename": adaptive_csv_name if adaptive_csv_path.exists() else "",
+            "adaptive_json_filename": adaptive_json_name if adaptive_json_path.exists() else "",
             "error_message": "",
             "files": list_job_files(job_dir),
             "completed_at": iso_timestamp(),
@@ -898,7 +951,7 @@ def process_job(
         works_count=len(work_items),
         exman_rows=exman_rows,
         op_rows=op_rows,
-        parse_success=int(bool(work_items)),
+        parse_success=int(bool(work_items) or bool(llm_items)),
     )
     store_generated_rules(job_id, job_dir, template_code)
     record_processing_history(
@@ -1024,12 +1077,22 @@ def create_job(
     return job_id, job_dir, pdf_path
 
 
-def build_zip_archive(job_dir: Path, zip_path: Path, exman_path: Path, op_path: Path) -> None:
+def build_zip_archive(
+    job_dir: Path,
+    zip_path: Path,
+    exman_path: Path,
+    op_path: Path,
+    *,
+    extra_paths: list[Path] | None = None,
+) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         if exman_path.exists():
             archive.write(exman_path, arcname=exman_path.name)
         if op_path.exists():
             archive.write(op_path, arcname=op_path.name)
+        for extra_path in extra_paths or []:
+            if extra_path.exists():
+                archive.write(extra_path, arcname=extra_path.name)
 
         analysis_json = job_dir / ANALYSIS_REPORT_JSON
         if analysis_json.exists():
@@ -1469,11 +1532,11 @@ def parse_rules_from_op_csv(job_dir: Path) -> list[dict[str, str]]:
             bsto_source = row.get(OP_HEADER[1], "")
             bsto_index = row.get(OP_HEADER[2], "")
             fault_short_name = row.get(OP_HEADER[3], "")
-            system_name = row.get(OP_HEADER[4], "")
-            documentation_text = row.get(OP_HEADER[5], "")
-            work_name = row.get(OP_HEADER[6], "")
-            result_text = row.get(OP_HEADER[7]) or "—"
-            action_text = row.get(OP_HEADER[8]) or "—"
+            system_name = row.get(OP_HEADER[7], "")
+            documentation_text = row.get(OP_HEADER[8], "")
+            work_name = row.get(OP_HEADER[9], "")
+            result_text = row.get(OP_HEADER[10]) or "—"
+            action_text = row.get(OP_HEADER[11]) or "—"
             rules.append(
                 {
                     "step_number": str(index),
@@ -1556,6 +1619,9 @@ def write_rules_snapshot_csv(path: Path, rules: list[dict[str, Any]]) -> int:
                     rule.get("bsto_source", ""),
                     rule.get("bsto_index", ""),
                     rule.get("fault_short_name", ""),
+                    "",
+                    "",
+                    "",
                     rule.get("system_name", ""),
                     rule.get("documentation_text") or rule.get("reference_text", ""),
                     rule.get("work_name", ""),

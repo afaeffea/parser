@@ -48,11 +48,15 @@ OP_HEADER = [
     "#Работа::Наименование",
 ]
 
-SOURCE_AND_CODE_RE = re.compile(
-    r"(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d{3,5})\s+(?P<short>[A-Z][A-Z0-9_]+)\b"
+ADAPTIVE_LLM_EXPORT_CSV = "adaptive_llm_export.csv"
+ADAPTIVE_LLM_EXPORT_JSON = "adaptive_llm_export.json"
+
+_SOURCE_TOKEN_RE = r"[A-Z][A-Z0-9-]*"
+ENTRY_START_RE = re.compile(
+    rf"(?P<source>{_SOURCE_TOKEN_RE}(?:\s+{_SOURCE_TOKEN_RE}){{0,2}})\s+(?P<index>\d{{1,5}})\s+"
 )
-LEADING_JOINERS_RE = re.compile(r"^(?:[,;/]+|\s|и/или|или|и)+", flags=re.IGNORECASE)
-TRAILING_JOINERS_RE = re.compile(r"(?:[,;/]+|\s|и/или|или|и)+$", flags=re.IGNORECASE)
+LEADING_JOINERS_RE = re.compile(r"^(?:[,;/|]+|\s|и/или|или|и)+", flags=re.IGNORECASE)
+TRAILING_JOINERS_RE = re.compile(r"(?:[,;/|]+|\s|и/или|или|и)+$", flags=re.IGNORECASE)
 
 GENERIC_WIRING_CAUSE = "\u044d\u043b\u0435\u043a\u0442\u0440\u043e\u043f\u0440\u043e\u0432\u043e\u0434\u043a\u0430"
 WIRING_CHECK_ELECTRICAL = "\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0443 \u044d\u043b\u0435\u043a\u0442\u0440\u043e\u043f\u0440\u043e\u0432\u043e\u0434\u043a\u0438"
@@ -82,34 +86,35 @@ def split_fim22_symptom(text: str) -> StructuredSymptom:
 
 
 def extract_structured_symptoms(text: str) -> list[StructuredSymptom]:
-    cleaned = " ".join(text.split())
-    matches = list(SOURCE_AND_CODE_RE.finditer(cleaned))
+    cleaned = prepare_symptom_text(text)
+    matches = list(ENTRY_START_RE.finditer(cleaned))
     if not matches:
         return [StructuredSymptom(short=cleaned)] if cleaned else [StructuredSymptom()]
 
     parts: list[StructuredSymptom] = []
-    cursor = 0
-    for match in matches:
-        alarm = trim_joiners(cleaned[cursor : match.start()])
+    alarm = trim_joiners(cleaned[: matches[0].start()])
+    for index, match in enumerate(matches):
+        next_start = matches[index + 1].start() if index + 1 < len(matches) else len(cleaned)
+        description = trim_joiners(cleaned[match.end() : next_start])
         parts.append(
             StructuredSymptom(
-                alarm=alarm,
+                alarm=alarm if index == 0 else "",
                 source=match.group("source"),
                 index=match.group("index"),
-                short=match.group("short"),
+                short=description,
             )
         )
-        cursor = match.end()
-
-    tail = trim_joiners(cleaned[cursor:])
-    if tail:
-        parts.append(StructuredSymptom(alarm=tail))
     return parts
 
 
 def trim_joiners(text: str) -> str:
     text = LEADING_JOINERS_RE.sub("", text.strip())
     return TRAILING_JOINERS_RE.sub("", text).strip()
+
+
+def prepare_symptom_text(text: str) -> str:
+    normalized = str(text or "").replace("\xa0", " ").replace("_", " ")
+    return " ".join(normalized.split())
 
 
 def join_symptom_values(values: list[str]) -> str:
@@ -360,3 +365,150 @@ def write_op_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
                     )
                     count += 1
     return count
+
+
+def build_adaptive_llm_export(llm_items: list[dict]) -> tuple[list[str], list[list[str]]]:
+    rows_payload = list(iter_adaptive_llm_rows(llm_items))
+    max_bsto_parts = max((len(row["bsto_parts"]) for row in rows_payload), default=0)
+
+    headers = [
+        "Код работы",
+        "Система",
+        "Аварийно-сигнальное сообщение",
+    ]
+    for index in range(1, max_bsto_parts + 1):
+        headers.extend(
+            [
+                f"БСТО {index} — Источник",
+                f"БСТО {index} — ИН",
+                f"БСТО {index} — Описание неисправности",
+            ]
+        )
+    headers.extend(
+        [
+            "Сигнализация СЭИ",
+            "Локальная сигнализация",
+            "Наблюдаемая неисправность",
+            "Возможные причины",
+            "Подготовительные работы",
+            "Переходы",
+            "Подтверждение устранения",
+        ]
+    )
+
+    rows: list[list[str]] = []
+    for row in rows_payload:
+        current = [
+            row["document_code"],
+            row["system_name"],
+            row["alarm_text"],
+        ]
+        for index in range(max_bsto_parts):
+            part = row["bsto_parts"][index] if index < len(row["bsto_parts"]) else StructuredSymptom()
+            current.extend([part.source, part.index, part.short])
+        current.extend(
+            [
+                row["sei_signal"],
+                row["local_signal"],
+                row["observed_fault"],
+                row["causes_text"],
+                row["preparatory_text"],
+                row["transitions_text"],
+                row["resolution_text"],
+            ]
+        )
+        rows.append(current)
+
+    return headers, rows
+
+
+def iter_adaptive_llm_rows(llm_items: list[dict]) -> Iterator[dict[str, str | list[StructuredSymptom]]]:
+    for item in llm_items:
+        document_code = str(item.get("document_code", ""))
+        system_name = str(item.get("system_name", ""))
+        causes_text = join_multiline(item.get("causes") or [])
+        preparatory_text = join_multiline(item.get("preparatory_steps") or [])
+        resolution_text = join_multiline(item.get("resolution_confirmation_steps") or [])
+        transitions_text = join_multiline(format_transition_lines(item.get("transitions") or []))
+
+        cas_list = item.get("cas_messages") or [""]
+        sei_list = item.get("sei_signals") or []
+        loc_list = item.get("local_signals") or []
+        obs_list = item.get("observed_faults") or []
+
+        for index, cas in enumerate(cas_list):
+            parts = [
+                part
+                for part in extract_structured_symptoms(cas)
+                if part.source or part.index or part.short
+            ]
+            alarm_text = join_symptom_values([part.alarm for part in parts]) or infer_alarm_text(cas)
+            yield {
+                "document_code": document_code,
+                "system_name": system_name,
+                "alarm_text": alarm_text,
+                "bsto_parts": parts,
+                "sei_signal": str(sei_list[index]) if index < len(sei_list) else "",
+                "local_signal": str(loc_list[index]) if index < len(loc_list) else "",
+                "observed_fault": str(obs_list[index]) if index < len(obs_list) else "",
+                "causes_text": causes_text,
+                "preparatory_text": preparatory_text,
+                "transitions_text": transitions_text,
+                "resolution_text": resolution_text,
+            }
+
+
+def infer_alarm_text(cas_text: str) -> str:
+    parts = extract_structured_symptoms(cas_text)
+    if any(part.source or part.index or part.short for part in parts):
+        return join_symptom_values([part.alarm for part in parts])
+    return prepare_symptom_text(cas_text)
+
+
+def format_transition_lines(transitions: list[dict]) -> list[str]:
+    lines: list[str] = []
+    for transition in transitions:
+        current_step = str(transition.get("current_step", "")).strip()
+        result = str(transition.get("result", "")).strip()
+        next_step = str(transition.get("next_step", "")).strip()
+        if current_step or result or next_step:
+            lines.append(f"{current_step} -> [{result}] -> {next_step}".strip())
+    return lines
+
+
+def join_multiline(values: list[str]) -> str:
+    return "\n".join(str(value).strip() for value in values if str(value).strip())
+
+
+def work_items_to_llm_dicts(work_items: list[WorkItem]) -> list[dict]:
+    result = []
+    for work in work_items:
+        transitions = [
+            {"current_step": t.current_step, "result": t.result, "next_step": t.next_step}
+            for t in build_transitions(work)
+        ]
+        result.append(
+            {
+                "document_code": work.document_code,
+                "system_name": work.system_name,
+                "cas_messages": work.cas_messages,
+                "sei_signals": work.sei_signals,
+                "local_signals": work.local_signals,
+                "observed_faults": work.observed_faults,
+                "causes": work.causes,
+                "preparatory_steps": work.preparatory_steps,
+                "resolution_confirmation_steps": work.resolution_confirmation_steps,
+                "transitions": transitions,
+            }
+        )
+    return result
+
+
+def write_adaptive_llm_csv(columns: list[str], rows: list[list[str]], path: Path) -> int:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow(columns)
+        for row in rows:
+            padded = list(row) + [""] * max(0, len(columns) - len(row))
+            writer.writerow(padded[: len(columns)])
+    return len(rows)
