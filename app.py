@@ -1085,6 +1085,8 @@ def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any
 
 
 def list_job_files(job_dir: Path) -> list[str]:
+    if not job_dir.exists():
+        return []
     return sorted(
         path.name
         for path in job_dir.iterdir()
