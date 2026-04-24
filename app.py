@@ -215,20 +215,12 @@ def parse_pdf():
 @app.post("/vision-parse")
 def vision_parse():
     new_pdf = request.files.get("pdf_file")
-    ref_pdf = request.files.get("ref_pdf")
-    ref_excel = request.files.get("ref_excel")
 
-    errors = []
     if not new_pdf or not new_pdf.filename:
-        errors.append("Выберите PDF-документ для извлечения.")
-    if not ref_pdf or not ref_pdf.filename:
-        errors.append("Загрузите эталонный PDF-документ.")
-    if not ref_excel or not ref_excel.filename:
-        errors.append("Загрузите эталонный Excel-файл.")
-    if errors:
+        error = "Выберите PDF-документ для извлечения."
         if wants_json_response():
-            return jsonify({"error": " ".join(errors)}), 400
-        return render_template("index.html", error=" ".join(errors),
+            return jsonify({"error": error}), 400
+        return render_template("index.html", error=error,
                                dashboard=build_dashboard_state(), role_label=ROLE_LABEL), 400
 
     job_id = uuid.uuid4().hex[:10]
@@ -238,14 +230,6 @@ def vision_parse():
     new_pdf_name = sanitize_uploaded_filename(new_pdf.filename)
     new_pdf_path = job_dir / new_pdf_name
     new_pdf_path.write_bytes(new_pdf.read())
-
-    ref_pdf_name = "ref_" + sanitize_uploaded_filename(ref_pdf.filename)
-    ref_pdf_path = job_dir / ref_pdf_name
-    ref_pdf_path.write_bytes(ref_pdf.read())
-
-    ref_excel_name = "ref_" + sanitize_uploaded_filename(ref_excel.filename)
-    ref_excel_path = job_dir / ref_excel_name
-    ref_excel_path.write_bytes(ref_excel.read())
 
     aircraft_type = request.form.get("aircraft_type", "").strip()
 
@@ -276,7 +260,7 @@ def vision_parse():
     status_url = url_for("job_status", job_id=job_id)
     result_url = url_for("result", job_id=job_id)
 
-    _start_vision_background(job_id, job_dir, new_pdf_path, ref_pdf_path, ref_excel_path, aircraft_type)
+    _start_vision_background(job_id, job_dir, new_pdf_path, aircraft_type)
 
     if wants_json_response():
         return jsonify({"job_id": job_id, "status_url": status_url, "redirect_url": result_url}), 202
@@ -287,8 +271,6 @@ def _run_vision_job(
     job_id: str,
     job_dir: Path,
     new_pdf_path: Path,
-    ref_pdf_path: Path,
-    ref_excel_path: Path,
     aircraft_type: str,
 ) -> None:
     llm_q = _get_llm_queue(job_id)
@@ -305,19 +287,14 @@ def _run_vision_job(
         _log({"type": "step", "text": JOB_STAGES.get(stage, {}).get("label", stage)})
 
     try:
-        _progress("vision_converting_images")
-
         vision_model = get_setting("openai_model") or os.getenv("OPENAI_VISION_MODEL", "gpt-4o")
         extractor = VisionReferenceExtractor(
             model=vision_model,
             log_callback=_log,
         )
 
-        _progress("vision_uploading")
         columns, rows = extractor.extract(
             new_pdf_path=new_pdf_path,
-            reference_pdf_path=ref_pdf_path,
-            reference_excel_path=ref_excel_path,
             job_dir=job_dir,
             aircraft_type=aircraft_type,
             progress_callback=_progress,
@@ -365,13 +342,11 @@ def _start_vision_background(
     job_id: str,
     job_dir: Path,
     new_pdf_path: Path,
-    ref_pdf_path: Path,
-    ref_excel_path: Path,
     aircraft_type: str,
 ) -> None:
     thread = threading.Thread(
         target=_run_vision_job,
-        args=(job_id, job_dir, new_pdf_path, ref_pdf_path, ref_excel_path, aircraft_type),
+        args=(job_id, job_dir, new_pdf_path, aircraft_type),
         daemon=True,
         name=f"vision-job-{job_id}",
     )
@@ -1350,7 +1325,7 @@ def build_history_rows() -> list[dict[str, Any]]:
                 "status_tone": status_tone,
                 "rules": int(row.get("rules_count") or 0),
                 "template_label": (
-                    "GPT-5.4 LLM-адаптация" if row.get("llm_analysis_enabled")
+                    "LLM-адаптация" if row.get("llm_analysis_enabled")
                     else row.get("template_name") or infer_template_label({}, str(row.get("filename") or ""))
                 ),
                 "date_label": format_timestamp_label(str(row.get("processed_at") or "")),
@@ -1373,7 +1348,7 @@ def infer_uploaded_filename(files: list[str]) -> str:
 
 def infer_template_label(metadata: dict[str, Any], uploaded_filename: str) -> str:
     if metadata.get("template_code") == "autoadapt" or metadata.get("llm_analysis_enabled"):
-        return "Автоадаптация GPT-5.4"
+        return "LLM-адаптация"
     if metadata.get("template_code") == "fim2022" or "2022" in uploaded_filename.lower():
         return "Гибридный профиль FIM 2022"
     return "Гибридный профиль FIM 2022"
@@ -1711,13 +1686,12 @@ def api_test_openai():
 def delete_job(job_id: str):
     import shutil
     job_dir = GENERATED_DIR / job_id
-    if not job_dir.exists():
+    had_dir = job_dir.exists()
+    if had_dir:
+        shutil.rmtree(str(job_dir), ignore_errors=True)
+    deleted = delete_document_record(job_id)
+    if not had_dir and not deleted:
         return jsonify({"error": "Задача не найдена."}), 404
-    try:
-        shutil.rmtree(str(job_dir))
-    except Exception as exc:
-        return jsonify({"error": f"Не удалось удалить файлы: {exc}"}), 500
-    delete_document_record(job_id)
     return jsonify({"ok": True, "job_id": job_id})
 
 

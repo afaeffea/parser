@@ -225,7 +225,7 @@
                 </option>
                 {% endfor %}
                 <option value="__llm__" data-llm="1">LLM LLM-адаптация</option>
-                <option value="__vision__" data-vision="1">Vision-режим (эталонный документ)</option>
+                <option value="__vision__" data-vision="1">Vision-режим (LLM-зрение)</option>
               </select>
               <p class="llm-toggle__desc" id="profile-hint" style="margin-top:.5rem">
                 Стандартный алгоритм FIM 2022 без LLM.
@@ -233,22 +233,8 @@
             </div>
           </div>
 
-          <!-- Vision reference files (visible only when vision profile selected) -->
+          <!-- Vision mode options (visible only when vision profile selected) -->
           <div class="extract-grid is-hidden" id="vision-ref-panel" hidden>
-            <div class="form-card">
-              <label class="field-label" for="ref_pdf">Эталонный PDF <span style="color:var(--red)">*</span></label>
-              <label class="picker-display" for="ref_pdf" style="cursor:pointer">
-                <span id="ref-pdf-name">— Выберите эталонный PDF —</span>
-              </label>
-              <input id="ref_pdf" class="native-file-input" type="file" name="ref_pdf" accept="application/pdf" />
-            </div>
-            <div class="form-card">
-              <label class="field-label" for="ref_excel">Эталонный Excel (.xlsx / .csv) <span style="color:var(--red)">*</span></label>
-              <label class="picker-display" for="ref_excel" style="cursor:pointer">
-                <span id="ref-excel-name">— Выберите эталонный Excel —</span>
-              </label>
-              <input id="ref_excel" class="native-file-input" type="file" name="ref_excel" accept=".xlsx,.xls,.csv" />
-            </div>
             <div class="form-card">
               <label class="field-label" for="aircraft_type_vision">Тип ВС (необязательно)</label>
               <input id="aircraft_type_vision" name="aircraft_type" type="text" class="field-input" placeholder="Например: RRJ-95" />
@@ -261,7 +247,7 @@
               <span class="hint-chip">Стандарт FIM 2022</span>
               <span class="hint-chip">Авто-детекция главы</span>
               <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>LLM + reasoning</span>
-              <span class="hint-chip hint-chip--llm is-hidden" id="vision-chip" hidden>Vision · эталонный документ</span>
+              <span class="hint-chip hint-chip--llm is-hidden" id="vision-chip" hidden>Vision · LLM-зрение</span>
             </div>
           </div>
 
@@ -437,7 +423,6 @@
             </div>
             <div style="display:flex;gap:.5rem;align-items:center">
               <a id="history-result-export" class="button button--green button--small is-hidden" href="#" hidden>⬇ Архив</a>
-              <a id="history-result-fullpage" class="button button--ghost button--small" href="#">↗ Подробнее</a>
             </div>
           </div>
           <div id="history-sheet-editor">
@@ -660,17 +645,6 @@
         const profileHint     = document.getElementById("profile-hint");
         const llmChip         = document.getElementById("llm-chip");
         const visionPanel     = document.getElementById("vision-ref-panel");
-        const refPdfInput     = document.getElementById("ref_pdf");
-        const refExcelInput   = document.getElementById("ref_excel");
-        const refPdfName      = document.getElementById("ref-pdf-name");
-        const refExcelName    = document.getElementById("ref-excel-name");
-
-        refPdfInput?.addEventListener("change", () => {
-          if (refPdfName) refPdfName.textContent = refPdfInput.files?.[0]?.name || "— Выберите эталонный PDF —";
-        });
-        refExcelInput?.addEventListener("change", () => {
-          if (refExcelName) refExcelName.textContent = refExcelInput.files?.[0]?.name || "— Выберите эталонный Excel —";
-        });
 
         if (!form || !submitButton || !window.fetch || !fileInput) {
           return;
@@ -704,7 +678,7 @@
           }
           if (profileHint) {
             if (isVision)
-              profileHint.textContent = "ChatGPT Vision видит страницы эталонного РПУН и его Excel, затем извлекает данные из нового документа по той же схеме.";
+              profileHint.textContent = "LLM изучит страницы PDF своим зрением, самостоятельно определит структуру и именует столбцы.";
             else if (isLlm)
               profileHint.textContent = "LLM проверит документ на расхождения с FIM 2022 и автоматически обновит профиль.";
             else
@@ -954,12 +928,6 @@
           }
 
           const isVision = profileSelect?.value === "__vision__";
-
-          // Vision-mode extra validation
-          if (isVision) {
-            if (!refPdfInput?.files?.length) { setError("Загрузите эталонный PDF для Vision-режима."); return; }
-            if (!refExcelInput?.files?.length) { setError("Загрузите эталонный Excel для Vision-режима."); return; }
-          }
 
           openProgressPanel();
 
@@ -1495,8 +1463,8 @@
           // Reset tabs
           tabs.forEach(t => t.classList.toggle("is-active", t.dataset.histTab === "op"));
 
-          // Set full-page link
-          fullpageBtn.href = `/result/${jobId}`;
+          // Set full-page link (button removed from UI but keep for safety)
+          if (fullpageBtn) fullpageBtn.href = `/result/${jobId}`;
 
           // Load meta from status endpoint
           try {
