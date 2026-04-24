@@ -1073,6 +1073,35 @@ textarea {
 }
 
 
+/* ── Split button ────────────────────────────────────────────────────────── */
+.split-btn {
+  display: inline-flex;
+  border: 1px solid rgba(198, 213, 236, 0.8);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.split-btn__part {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: none;
+  cursor: pointer;
+  color: var(--text);
+  line-height: 1;
+  transition: background 0.15s;
+}
+
+.split-btn__part:hover { background: #edf2fb; }
+
+.split-btn__part + .split-btn__part {
+  border-left: 1px solid rgba(198, 213, 236, 0.8);
+}
+
+.split-btn__part--danger { color: var(--red); }
+.split-btn__part--danger:hover { background: #fdecea; }
+
 /* ── Zoom control (shown only in fullscreen) ─────────────────────────────── */
 .zoom-control {
   display: flex;

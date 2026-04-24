@@ -419,10 +419,14 @@
             <div class="sheet-toolbar">
               <span class="sheet-toolbar__title" id="hist-filename">—</span>
               <span class="sheet-toolbar__dirty is-hidden" id="hist-dirty" hidden>● Несохранённые</span>
-              <button class="button button--ghost button--small" id="hist-add-row">+ Добавить</button>
-              <button class="button button--ghost button--small" id="hist-del-row" style="color:var(--red)">− Удалить</button>
-              <button class="button button--ghost button--small" id="hist-add-col">+ Столбец</button>
-              <button class="button button--ghost button--small" id="hist-del-col" style="color:var(--red)">− Столбец</button>
+              <div class="split-btn">
+                <button class="split-btn__part" id="hist-add-row">+ Строка</button>
+                <button class="split-btn__part split-btn__part--danger" id="hist-del-row">−</button>
+              </div>
+              <div class="split-btn">
+                <button class="split-btn__part" id="hist-add-col">+ Столбец</button>
+                <button class="split-btn__part split-btn__part--danger" id="hist-del-col">−</button>
+              </div>
               <button class="button button--dark button--small" id="hist-save">💾 Сохранить</button>
               <button class="button button--ghost button--small" id="hist-download">⬇ Скачать</button>
               <div class="zoom-control is-hidden" id="hist-zoom-control" hidden>
