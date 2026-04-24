@@ -1072,6 +1072,44 @@ textarea {
   .sheet-cell.is-dirty { background: #2a2005; }
 }
 
+
+/* ── Zoom control (shown only in fullscreen) ─────────────────────────────── */
+.zoom-control {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.zoom-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 38px;
+  text-align: right;
+  white-space: nowrap;
+}
+.zoom-range {
+  width: 90px;
+  cursor: pointer;
+  accent-color: var(--blue);
+  margin: 0;
+}
+
+/* ── Column selection ────────────────────────────────────────────────────── */
+.sheet-table th[data-col] {
+  cursor: pointer;
+  transition: background 120ms;
+}
+.sheet-table th[data-col]:hover {
+  background: #2a5fae;
+}
+.sheet-table th.is-col-selected {
+  background: #1d4faa;
+  box-shadow: inset 0 -3px 0 #7aadff;
+}
+.sheet-col--selected {
+  background: #dce8ff !important;
+}
+
 /* ── LLM chat log ────────────────────────────────────────────────────────── */
 .llm-chat {
   margin-top: 1.25rem;

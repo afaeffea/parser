@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +9,25 @@ from .env_loader import load_project_env
 
 load_project_env()
 
-BASE_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
-DB_PATH = Path(os.getenv("AVIABZ_DB_PATH", str(DATA_DIR / "aviabz.sqlite3"))).resolve()
+# ── Backend selection ──────────────────────────────────────────────────────────
+_DATABASE_URL: str = os.getenv("DATABASE_URL", "")
+if _DATABASE_URL.startswith("postgres://"):
+    _DATABASE_URL = "postgresql://" + _DATABASE_URL[len("postgres://"):]
+
+_USE_PG: bool = bool(_DATABASE_URL)
+
+if _USE_PG:
+    import psycopg2
+    import psycopg2.extras
+else:
+    import sqlite3  # type: ignore[import]
+    _BASE_DIR = Path(__file__).resolve().parents[1]
+    _DATA_DIR = _BASE_DIR / "data"
+    _DATA_DIR.mkdir(exist_ok=True)
+    _SQLITE_PATH = Path(
+        os.getenv("AVIABZ_DB_PATH", str(_DATA_DIR / "aviabz.sqlite3"))
+    ).resolve()
+
 
 DEFAULT_TEMPLATES = [
     {
@@ -40,122 +54,271 @@ DEFAULT_TEMPLATES = [
 ]
 
 
+# ── Unified cursor / connection wrappers ───────────────────────────────────────
+
+def _pg_sql(sql: str) -> str:
+    """Replace SQLite ? placeholders with psycopg2 %s."""
+    return sql.replace("?", "%s")
+
+
+def _split_statements(sql: str) -> list[str]:
+    return [s.strip() for s in sql.strip().split(";") if s.strip()]
+
+
+class _UnifiedCursor:
+    __slots__ = ("_cur",)
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+
+class UnifiedConnection:
+    """Wraps sqlite3.Connection or psycopg2 connection with a common API."""
+
+    def __init__(self, raw: Any) -> None:
+        self._raw = raw
+
+    def execute(self, sql: str, params: Any = ()) -> _UnifiedCursor:
+        if _USE_PG:
+            cur = self._raw.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute(_pg_sql(sql), list(params) if params else [])
+        else:
+            cur = self._raw.execute(sql, params)
+        return _UnifiedCursor(cur)
+
+    def executemany(self, sql: str, params_seq: Any) -> None:
+        rows = list(params_seq)
+        if not rows:
+            return
+        if _USE_PG:
+            cur = self._raw.cursor()
+            psycopg2.extras.execute_batch(cur, _pg_sql(sql), rows)
+        else:
+            self._raw.executemany(sql, rows)
+
+    def executescript(self, sql: str) -> None:
+        """Execute multiple DDL statements (used only in init_storage)."""
+        if _USE_PG:
+            cur = self._raw.cursor()
+            for stmt in _split_statements(sql):
+                cur.execute(stmt)
+        else:
+            self._raw.executescript(sql)
+
+    def commit(self) -> None:
+        self._raw.commit()
+
+    def rollback(self) -> None:
+        self._raw.rollback()
+
+    def close(self) -> None:
+        self._raw.close()
+
+
 class ManagedConnection:
-    def __init__(self, connection: sqlite3.Connection) -> None:
-        self.connection = connection
+    def __init__(self, conn: UnifiedConnection) -> None:
+        self._conn = conn
 
-    def __enter__(self) -> sqlite3.Connection:
-        return self.connection
+    def __enter__(self) -> UnifiedConnection:
+        return self._conn
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
         try:
             if exc_type is None:
-                self.connection.commit()
+                self._conn.commit()
             else:
-                self.connection.rollback()
+                self._conn.rollback()
         finally:
-            self.connection.close()
+            self._conn.close()
         return False
 
 
 def get_connection() -> ManagedConnection:
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    return ManagedConnection(connection)
+    if _USE_PG:
+        raw = psycopg2.connect(_DATABASE_URL)
+    else:
+        raw = sqlite3.connect(_SQLITE_PATH)
+        raw.row_factory = sqlite3.Row
+        raw.execute("PRAGMA foreign_keys = ON")
+    return ManagedConnection(UnifiedConnection(raw))
+
+
+# ── DDL ────────────────────────────────────────────────────────────────────────
+
+_DDL_PG = """
+CREATE TABLE IF NOT EXISTS documents (
+    id SERIAL PRIMARY KEY,
+    job_id TEXT NOT NULL UNIQUE,
+    filename TEXT NOT NULL,
+    filepath TEXT NOT NULL,
+    status TEXT NOT NULL,
+    section_code TEXT DEFAULT '',
+    template_code TEXT DEFAULT '',
+    llm_analysis_enabled INTEGER NOT NULL DEFAULT 0,
+    pages_count INTEGER,
+    file_size INTEGER,
+    works_count INTEGER NOT NULL DEFAULT 0,
+    exman_rows INTEGER NOT NULL DEFAULT 0,
+    op_rows INTEGER NOT NULL DEFAULT 0,
+    parse_success INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id SERIAL PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS template_fields (
+    id SERIAL PRIMARY KEY,
+    template_id INTEGER NOT NULL,
+    field_name TEXT NOT NULL,
+    field_order INTEGER NOT NULL,
+    is_required INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+    id SERIAL PRIMARY KEY,
+    document_id INTEGER NOT NULL,
+    template_id INTEGER,
+    step_number TEXT NOT NULL,
+    condition_text TEXT NOT NULL,
+    result_text TEXT NOT NULL,
+    action_text TEXT NOT NULL,
+    reference_text TEXT NOT NULL,
+    alarm_text TEXT NOT NULL DEFAULT '',
+    bsto_source TEXT NOT NULL DEFAULT '',
+    bsto_index TEXT NOT NULL DEFAULT '',
+    fault_short_name TEXT NOT NULL DEFAULT '',
+    system_name TEXT NOT NULL DEFAULT '',
+    documentation_text TEXT NOT NULL DEFAULT '',
+    work_name TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS processing_history (
+    id SERIAL PRIMARY KEY,
+    document_id INTEGER NOT NULL UNIQUE,
+    template_id INTEGER,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rules_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    csv_exported INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+)
+"""
+
+_DDL_SQLITE = """
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL UNIQUE,
+    filename TEXT NOT NULL,
+    filepath TEXT NOT NULL,
+    status TEXT NOT NULL,
+    section_code TEXT DEFAULT '',
+    template_code TEXT DEFAULT '',
+    llm_analysis_enabled INTEGER NOT NULL DEFAULT 0,
+    pages_count INTEGER,
+    file_size INTEGER,
+    works_count INTEGER NOT NULL DEFAULT 0,
+    exman_rows INTEGER NOT NULL DEFAULT 0,
+    op_rows INTEGER NOT NULL DEFAULT 0,
+    parse_success INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS template_fields (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL,
+    field_name TEXT NOT NULL,
+    field_order INTEGER NOT NULL,
+    is_required INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL,
+    template_id INTEGER,
+    step_number TEXT NOT NULL,
+    condition_text TEXT NOT NULL,
+    result_text TEXT NOT NULL,
+    action_text TEXT NOT NULL,
+    reference_text TEXT NOT NULL,
+    alarm_text TEXT NOT NULL DEFAULT '',
+    bsto_source TEXT NOT NULL DEFAULT '',
+    bsto_index TEXT NOT NULL DEFAULT '',
+    fault_short_name TEXT NOT NULL DEFAULT '',
+    system_name TEXT NOT NULL DEFAULT '',
+    documentation_text TEXT NOT NULL DEFAULT '',
+    work_name TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS processing_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL UNIQUE,
+    template_id INTEGER,
+    processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    rules_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    csv_exported INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
+)
+"""
 
 
 def init_storage() -> None:
     with get_connection() as connection:
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS documents (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id TEXT NOT NULL UNIQUE,
-                filename TEXT NOT NULL,
-                filepath TEXT NOT NULL,
-                status TEXT NOT NULL,
-                section_code TEXT DEFAULT '',
-                template_code TEXT DEFAULT '',
-                llm_analysis_enabled INTEGER NOT NULL DEFAULT 0,
-                pages_count INTEGER,
-                file_size INTEGER,
-                works_count INTEGER NOT NULL DEFAULT 0,
-                exman_rows INTEGER NOT NULL DEFAULT 0,
-                op_rows INTEGER NOT NULL DEFAULT 0,
-                parse_success INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS templates (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                code TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                description TEXT DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS template_fields (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                template_id INTEGER NOT NULL,
-                field_name TEXT NOT NULL,
-                field_order INTEGER NOT NULL,
-                is_required INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS rules (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL,
-                template_id INTEGER,
-                step_number TEXT NOT NULL,
-                condition_text TEXT NOT NULL,
-                result_text TEXT NOT NULL,
-                action_text TEXT NOT NULL,
-                reference_text TEXT NOT NULL,
-                alarm_text TEXT NOT NULL DEFAULT '',
-                bsto_source TEXT NOT NULL DEFAULT '',
-                bsto_index TEXT NOT NULL DEFAULT '',
-                fault_short_name TEXT NOT NULL DEFAULT '',
-                system_name TEXT NOT NULL DEFAULT '',
-                documentation_text TEXT NOT NULL DEFAULT '',
-                work_name TEXT NOT NULL DEFAULT '',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
-                FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS processing_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL UNIQUE,
-                template_id INTEGER,
-                processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                rules_count INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL,
-                csv_exported INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
-                FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE SET NULL
-            );
-            """
-        )
+        connection.executescript(_DDL_PG if _USE_PG else _DDL_SQLITE)
         ensure_rules_schema(connection)
         ensure_default_templates(connection)
 
 
-def ensure_default_templates(connection: sqlite3.Connection) -> None:
-    # Retire legacy profiles, keep only fim2022 as the single standard.
+def ensure_default_templates(connection: UnifiedConnection) -> None:
     connection.execute("DELETE FROM templates WHERE code IN ('fim2010', 'autoadapt')")
 
-    # Keep fim2022 name/description in sync with DEFAULT_TEMPLATES.
     fim2022 = next((t for t in DEFAULT_TEMPLATES if t["code"] == "fim2022"), None)
     if fim2022:
         connection.execute(
-            "UPDATE templates SET name = :name, description = :description WHERE code = 'fim2022'",
-            {"name": fim2022["name"], "description": fim2022["description"]},
+            "UPDATE templates SET name = ?, description = ? WHERE code = 'fim2022'",
+            (fim2022["name"], fim2022["description"]),
         )
 
     for template in DEFAULT_TEMPLATES:
@@ -167,26 +330,15 @@ def ensure_default_templates(connection: sqlite3.Connection) -> None:
             continue
 
         connection.execute(
-            """
-            INSERT INTO templates(code, name, type, description)
-            VALUES (:code, :name, :type, :description)
-            """,
-            {
-                "code": template["code"],
-                "name": template["name"],
-                "type": template["type"],
-                "description": template["description"],
-            },
+            "INSERT INTO templates(code, name, type, description) VALUES (?, ?, ?, ?)",
+            (template["code"], template["name"], template["type"], template["description"]),
         )
         template_id = connection.execute(
             "SELECT id FROM templates WHERE code = ?",
             (template["code"],),
         ).fetchone()["id"]
         connection.executemany(
-            """
-            INSERT INTO template_fields(template_id, field_name, field_order, is_required)
-            VALUES (?, ?, ?, ?)
-            """,
+            "INSERT INTO template_fields(template_id, field_name, field_order, is_required) VALUES (?, ?, ?, ?)",
             [
                 (template_id, field_name, field_order, int(is_required))
                 for field_name, field_order, is_required in template["fields"]
@@ -194,11 +346,16 @@ def ensure_default_templates(connection: sqlite3.Connection) -> None:
         )
 
 
-def ensure_rules_schema(connection: sqlite3.Connection) -> None:
-    existing_columns = {
-        row["name"]
-        for row in connection.execute("PRAGMA table_info(rules)").fetchall()
-    }
+def ensure_rules_schema(connection: UnifiedConnection) -> None:
+    if _USE_PG:
+        rows = connection.execute(
+            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'rules'"
+        ).fetchall()
+        existing_columns = {row["name"] for row in rows}
+    else:
+        rows = connection.execute("PRAGMA table_info(rules)").fetchall()
+        existing_columns = {row["name"] for row in rows}
+
     required_columns = {
         "alarm_text": "TEXT NOT NULL DEFAULT ''",
         "bsto_source": "TEXT NOT NULL DEFAULT ''",
@@ -230,7 +387,8 @@ def create_document_record(
         connection.execute(
             """
             INSERT INTO documents(
-                job_id, filename, filepath, status, template_code, llm_analysis_enabled, file_size, pages_count
+                job_id, filename, filepath, status, template_code,
+                llm_analysis_enabled, file_size, pages_count
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(job_id) DO UPDATE SET
@@ -276,7 +434,7 @@ def update_document_record(job_id: str, **fields: Any) -> None:
 
 
 def fetch_templates(
-    connection: sqlite3.Connection,
+    connection: UnifiedConnection,
     *,
     code: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -358,7 +516,6 @@ def create_template(
     code: str | None = None,
     field_names: list[str] | None = None,
 ) -> str:
-    """Insert a new custom template and return its code."""
     import time as _time
     template_code = code or f"saved_{int(_time.time())}"
     with get_connection() as connection:
@@ -436,11 +593,7 @@ def update_template(
             return False
 
         connection.execute(
-            """
-            UPDATE templates
-            SET name = ?, type = ?, description = ?
-            WHERE code = ?
-            """,
+            "UPDATE templates SET name = ?, type = ?, description = ? WHERE code = ?",
             (name, type, description, code),
         )
 
@@ -574,21 +727,10 @@ def replace_rules_for_job(job_id: str, rules: list[dict[str, str]], template_cod
         connection.executemany(
             """
             INSERT INTO rules(
-                document_id,
-                template_id,
-                step_number,
-                condition_text,
-                result_text,
-                action_text,
-                reference_text,
-                alarm_text,
-                bsto_source,
-                bsto_index,
-                fault_short_name,
-                system_name,
-                documentation_text,
-                work_name,
-                sort_order
+                document_id, template_id,
+                step_number, condition_text, result_text, action_text, reference_text,
+                alarm_text, bsto_source, bsto_index, fault_short_name,
+                system_name, documentation_text, work_name, sort_order
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -649,19 +791,10 @@ def list_rules(job_id: str, limit: int | None = None) -> list[dict[str, Any]]:
 
 def update_rule(job_id: str, rule_id: int, **fields: Any) -> bool:
     allowed_fields = {
-        "step_number",
-        "condition_text",
-        "result_text",
-        "action_text",
-        "reference_text",
-        "alarm_text",
-        "bsto_source",
-        "bsto_index",
-        "fault_short_name",
-        "system_name",
-        "documentation_text",
-        "work_name",
-        "sort_order",
+        "step_number", "condition_text", "result_text", "action_text",
+        "reference_text", "alarm_text", "bsto_source", "bsto_index",
+        "fault_short_name", "system_name", "documentation_text",
+        "work_name", "sort_order",
     }
     updates = {key: value for key, value in fields.items() if key in allowed_fields}
     if not updates:

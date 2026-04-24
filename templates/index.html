@@ -418,10 +418,16 @@
             <div class="sheet-toolbar">
               <span class="sheet-toolbar__title" id="hist-filename">—</span>
               <span class="sheet-toolbar__dirty is-hidden" id="hist-dirty" hidden>● Несохранённые</span>
-              <button class="button button--ghost button--small" id="hist-add-row">+ Строка</button>
-              <button class="button button--ghost button--small" id="hist-del-row" style="color:var(--red)">− Строка</button>
+              <button class="button button--ghost button--small" id="hist-add-row">+ Добавить</button>
+              <button class="button button--ghost button--small" id="hist-del-row" style="color:var(--red)">− Удалить</button>
+              <button class="button button--ghost button--small" id="hist-add-col">+ Столбец</button>
+              <button class="button button--ghost button--small" id="hist-del-col" style="color:var(--red)">− Столбец</button>
               <button class="button button--dark button--small" id="hist-save">💾 Сохранить</button>
               <button class="button button--ghost button--small" id="hist-download">⬇ Скачать</button>
+              <div class="zoom-control is-hidden" id="hist-zoom-control" hidden>
+                <span class="zoom-label" id="hist-zoom-label">100%</span>
+                <input type="range" id="hist-zoom-range" min="50" max="200" step="10" value="100" class="zoom-range">
+              </div>
               <button class="button button--ghost button--small" id="hist-fullscreen" title="Полноэкранный режим">⛶</button>
             </div>
             <div class="sheet-wrap" id="hist-wrap">
@@ -1090,13 +1096,20 @@
         const fsBtn        = document.getElementById("hist-fullscreen");
         const filesBlock   = document.getElementById("hist-files-block");
         const filesGrid    = document.getElementById("hist-files-grid");
+        const addColBtn    = document.getElementById("hist-add-col");
+        const delColBtn    = document.getElementById("hist-del-col");
+        const zoomControl  = document.getElementById("hist-zoom-control");
+        const zoomRange    = document.getElementById("hist-zoom-range");
+        const zoomLabel    = document.getElementById("hist-zoom-label");
 
         let histJobId    = null;
         let histType     = "op";
         let histHeaders  = [];
         let histFilename = "";
         let histData     = [];
-        let histSelected = -1;
+        let histSelected    = -1;
+        let histSelectedCol = -1;
+        let histZoom        = 100;
 
         // ── Fullscreen ────────────────────────────────────────────────────
         fsBtn.addEventListener("click", () => {
@@ -1104,12 +1117,16 @@
           document.body.style.overflow = isFs ? "hidden" : "";
           fsBtn.textContent = isFs ? "⊡" : "⛶";
           fsBtn.title = isFs ? "Свернуть" : "Полноэкранный режим";
+          if (zoomControl) { zoomControl.hidden = !isFs; zoomControl.classList.toggle("is-hidden", !isFs); }
+          if (!isFs) { applyZoom(100); }
         });
         document.addEventListener("keydown", e => {
           if (e.key === "Escape" && editor.classList.contains("is-fullscreen")) {
             editor.classList.remove("is-fullscreen");
             document.body.style.overflow = "";
             fsBtn.textContent = "⛶";
+            if (zoomControl) { zoomControl.hidden = true; zoomControl.classList.add("is-hidden"); }
+            applyZoom(100);
           }
         });
 
@@ -1172,16 +1189,43 @@
           return tr;
         }
 
+        function selectCol(ci) {
+          histSelectedCol = ci;
+          wrap.querySelectorAll(".sheet-table th[data-col]").forEach(th => {
+            th.classList.toggle("is-col-selected", Number(th.dataset.col) === ci);
+          });
+          wrap.querySelectorAll(".sheet-cell").forEach(cell => {
+            cell.closest("td").classList.toggle("sheet-col--selected", Number(cell.dataset.col) === ci);
+          });
+        }
+
+        function applyZoom(zoom) {
+          histZoom = zoom;
+          if (zoomRange) zoomRange.value = zoom;
+          if (zoomLabel) zoomLabel.textContent = zoom + "%";
+          const table = wrap.querySelector(".sheet-table");
+          if (table) table.style.zoom = zoom === 100 ? "" : zoom + "%";
+        }
+
         function renderTable(headers, rows) {
           histHeaders = headers; histData = rows.map(r => [...r]);
+          histSelectedCol = -1;
           const table = document.createElement("table"); table.className = "sheet-table";
           const thead = document.createElement("thead"); const htr = document.createElement("tr");
           const rnTh = document.createElement("th"); rnTh.textContent = "#"; htr.appendChild(rnTh);
-          headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; htr.appendChild(th); });
+          headers.forEach((h, ci) => {
+            const th = document.createElement("th");
+            th.textContent = h;
+            th.dataset.col = ci;
+            th.title = "Кликните для выбора столбца";
+            th.addEventListener("click", () => selectCol(ci));
+            htr.appendChild(th);
+          });
           thead.appendChild(htr); table.appendChild(thead);
           const tbody = document.createElement("tbody");
           rows.forEach((row, ri) => tbody.appendChild(buildRow(ri, row, headers.length)));
           table.appendChild(tbody); wrap.innerHTML = ""; wrap.appendChild(table);
+          if (histZoom !== 100) applyZoom(histZoom);
           clearDirty(); histSelected = -1;
         }
 
@@ -1261,6 +1305,28 @@
           });
           histSelected = -1; dirtyBadge.hidden = false; dirtyBadge.classList.remove("is-hidden");
         });
+
+        addColBtn?.addEventListener("click", () => {
+          const name = window.prompt("Имя нового столбца:", "Столбец");
+          if (name === null) return;
+          const insertAt = histSelectedCol >= 0 ? histSelectedCol + 1 : histHeaders.length;
+          histHeaders.splice(insertAt, 0, name.trim() || "Столбец");
+          histData.forEach(row => row.splice(insertAt, 0, ""));
+          renderTable(histHeaders, histData);
+          markDirty(null);
+        });
+
+        delColBtn?.addEventListener("click", () => {
+          if (histSelectedCol < 0) { window.showToast?.("Кликните на заголовок столбца для выбора.", "info"); return; }
+          if (!window.confirm(`Удалить столбец "${histHeaders[histSelectedCol]}"?`)) return;
+          histHeaders.splice(histSelectedCol, 1);
+          histData.forEach(row => row.splice(histSelectedCol, 1));
+          histSelectedCol = -1;
+          renderTable(histHeaders, histData);
+          markDirty(null);
+        });
+
+        zoomRange?.addEventListener("input", () => applyZoom(Number(zoomRange.value)));
 
         tabs.forEach(tab => {
           tab.addEventListener("click", () => {
