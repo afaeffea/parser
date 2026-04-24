@@ -123,6 +123,34 @@ def health():
     return jsonify({"status": "ok"})
 
 
+@app.errorhandler(500)
+def internal_error(exc):
+    import traceback
+    tb = traceback.format_exc()
+    app.logger.error("500 Internal Server Error:\n%s", tb)
+    return jsonify({"error": "Internal Server Error", "detail": str(exc)}), 500
+
+
+@app.get("/debug-error")
+def debug_error():
+    """Diagnostic endpoint — returns live startup/DB status."""
+    import traceback
+    report: dict[str, Any] = {}
+    try:
+        from fim_parser.storage import list_templates, list_documents, get_all_settings
+        report["templates"] = len(list_templates())
+        report["documents"] = len(list_documents())
+        report["settings_keys"] = list(get_all_settings(["openai_api_key", "openai_model", "openai_proxy"]).keys())
+        report["generated_dir"] = str(GENERATED_DIR)
+        report["generated_exists"] = GENERATED_DIR.exists()
+        report["status"] = "ok"
+    except Exception as exc:
+        report["status"] = "error"
+        report["error"] = str(exc)
+        report["traceback"] = traceback.format_exc()
+    return jsonify(report)
+
+
 @app.post("/parse")
 def parse_pdf():
     expects_json = wants_json_response()
