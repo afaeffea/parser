@@ -24,9 +24,9 @@ from .env_loader import load_project_env
 load_project_env()
 
 DEFAULT_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-4o")
-DEFAULT_VISION_PAGE_LIMIT = int(os.getenv("OPENAI_VISION_PAGE_LIMIT", "15"))
+DEFAULT_VISION_PAGE_LIMIT = int(os.getenv("OPENAI_VISION_PAGE_LIMIT", "300"))
 DEFAULT_VISION_MAX_TOKENS = int(os.getenv("OPENAI_VISION_MAX_TOKENS", "16000"))
-DEFAULT_VISION_DPI = int(os.getenv("OPENAI_VISION_DPI", "150"))
+DEFAULT_VISION_DPI = int(os.getenv("OPENAI_VISION_DPI", "100"))
 
 VISION_OUTPUT_CSV = "vision_extracted.csv"
 
@@ -170,7 +170,7 @@ class VisionReferenceExtractor:
                     "type": "image_url",
                     "image_url": {
                         "url": f"data:image/jpeg;base64,{img_b64}",
-                        "detail": "high",
+                        "detail": "auto",
                     },
                 }
             )
