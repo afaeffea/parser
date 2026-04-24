@@ -49,7 +49,7 @@ OP_HEADER = [
 ]
 
 SOURCE_AND_CODE_RE = re.compile(
-    r"(?P<source>[A-Z][A-Z0-9-]*(?:,\s*[A-Z][A-Z0-9-]*)*)\s+(?P<index>\d{3,5})\s+(?P<short>[A-Z][A-Z0-9_]+)\b"
+    r"(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d{3,5})\s+(?P<short>[A-Z][A-Z0-9_]+)\b"
 )
 LEADING_JOINERS_RE = re.compile(r"^(?:[,;/]+|\s|и/или|или|и)+", flags=re.IGNORECASE)
 TRAILING_JOINERS_RE = re.compile(r"(?:[,;/]+|\s|и/или|или|и)+$", flags=re.IGNORECASE)

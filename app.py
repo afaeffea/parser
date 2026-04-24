@@ -36,6 +36,7 @@ from fim_parser.llm_analysis import (
 )
 from fim_parser import learned_patterns as _lp
 from fim_parser.parser import reload_patterns
+from fim_parser.vision_extraction import VisionReferenceExtractor, write_vision_csv
 from fim_parser.storage import (
     count_templates as count_persisted_templates,
     create_document_record,
@@ -82,6 +83,11 @@ JOB_STAGES: dict[str, dict[str, Any]] = {
     "archiving": {"label": "Собираем итоговый архив", "progress": 95, "step": 4},
     "completed": {"label": "Результаты готовы", "progress": 100, "step": 4},
     "failed": {"label": "Обработка завершилась с ошибкой", "progress": 100, "step": 4},
+    # Vision-режим
+    "vision_converting_images": {"label": "Конвертируем страницы PDF в изображения", "progress": 20, "step": 1},
+    "vision_uploading": {"label": "Отправляем изображения в ChatGPT Vision", "progress": 45, "step": 2},
+    "vision_waiting": {"label": "Ожидаем ответ от ChatGPT Vision", "progress": 70, "step": 3},
+    "vision_writing": {"label": "Сохраняем результат в CSV", "progress": 90, "step": 4},
 }
 
 app = Flask(__name__)
@@ -201,6 +207,174 @@ def parse_pdf():
         )
 
     return redirect(result_url)
+
+
+# ── Vision-режим ─────────────────────────────────────────────────────────────
+
+@app.post("/vision-parse")
+def vision_parse():
+    new_pdf = request.files.get("pdf_file")
+    ref_pdf = request.files.get("ref_pdf")
+    ref_excel = request.files.get("ref_excel")
+
+    errors = []
+    if not new_pdf or not new_pdf.filename:
+        errors.append("Выберите PDF-документ для извлечения.")
+    if not ref_pdf or not ref_pdf.filename:
+        errors.append("Загрузите эталонный PDF-документ.")
+    if not ref_excel or not ref_excel.filename:
+        errors.append("Загрузите эталонный Excel-файл.")
+    if errors:
+        if wants_json_response():
+            return jsonify({"error": " ".join(errors)}), 400
+        return render_template("index.html", error=" ".join(errors),
+                               dashboard=build_dashboard_state(), role_label=ROLE_LABEL), 400
+
+    job_id = uuid.uuid4().hex[:10]
+    job_dir = GENERATED_DIR / job_id
+    job_dir.mkdir(exist_ok=True)
+
+    new_pdf_name = sanitize_uploaded_filename(new_pdf.filename)
+    new_pdf_path = job_dir / new_pdf_name
+    new_pdf_path.write_bytes(new_pdf.read())
+
+    ref_pdf_name = "ref_" + sanitize_uploaded_filename(ref_pdf.filename)
+    ref_pdf_path = job_dir / ref_pdf_name
+    ref_pdf_path.write_bytes(ref_pdf.read())
+
+    ref_excel_name = "ref_" + sanitize_uploaded_filename(ref_excel.filename)
+    ref_excel_path = job_dir / ref_excel_name
+    ref_excel_path.write_bytes(ref_excel.read())
+
+    aircraft_type = request.form.get("aircraft_type", "").strip()
+
+    metadata = {
+        "job_id": job_id,
+        "uploaded_filename": new_pdf_name,
+        "vision_mode": True,
+        "aircraft_type": aircraft_type,
+        "vision_rows": 0,
+        "vision_columns": [],
+        "error_message": "",
+        "files": [],
+        "created_at": iso_timestamp(),
+        **stage_fields("pdf_saved"),
+    }
+    save_job_metadata(job_dir, metadata)
+    create_document_record(
+        job_id=job_id,
+        filename=new_pdf_name,
+        filepath=str(new_pdf_path),
+        status="uploaded",
+        template_code="vision",
+        llm_analysis_enabled=True,
+        file_size=new_pdf_path.stat().st_size,
+        pages_count=try_count_pdf_pages(new_pdf_path),
+    )
+
+    status_url = url_for("job_status", job_id=job_id)
+    result_url = url_for("result", job_id=job_id)
+
+    _start_vision_background(job_id, job_dir, new_pdf_path, ref_pdf_path, ref_excel_path, aircraft_type)
+
+    if wants_json_response():
+        return jsonify({"job_id": job_id, "status_url": status_url, "redirect_url": result_url}), 202
+    return redirect(result_url)
+
+
+def _run_vision_job(
+    job_id: str,
+    job_dir: Path,
+    new_pdf_path: Path,
+    ref_pdf_path: Path,
+    ref_excel_path: Path,
+    aircraft_type: str,
+) -> None:
+    llm_q = _get_llm_queue(job_id)
+    log_path = job_dir / "llm_log.jsonl"
+
+    def _log(entry: dict) -> None:
+        llm_q.put(entry)
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def _progress(stage: str) -> None:
+        fields = stage_fields(stage)
+        update_job_metadata(job_dir, **fields)
+        _log({"type": "step", "text": JOB_STAGES.get(stage, {}).get("label", stage)})
+
+    try:
+        _progress("vision_converting_images")
+
+        vision_model = get_setting("openai_model") or os.getenv("OPENAI_VISION_MODEL", "gpt-4o")
+        extractor = VisionReferenceExtractor(
+            model=vision_model,
+            log_callback=_log,
+        )
+
+        _progress("vision_uploading")
+        columns, rows = extractor.extract(
+            new_pdf_path=new_pdf_path,
+            reference_pdf_path=ref_pdf_path,
+            reference_excel_path=ref_excel_path,
+            job_dir=job_dir,
+            aircraft_type=aircraft_type,
+            progress_callback=_progress,
+            log_callback=_log,
+        )
+
+        _progress("vision_writing")
+        csv_path = job_dir / "vision_extracted.csv"
+        row_count = write_vision_csv(columns, rows, csv_path)
+
+        zip_path = job_dir / f"vision_{job_id}.zip"
+        with zipfile.ZipFile(str(zip_path), "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(str(csv_path), csv_path.name)
+
+        metadata = {
+            "job_id": job_id,
+            "uploaded_filename": new_pdf_path.name,
+            "vision_mode": True,
+            "aircraft_type": aircraft_type,
+            "vision_rows": row_count,
+            "vision_columns": columns,
+            "op_rows": row_count,
+            "error_message": "",
+            "files": list_job_files(job_dir),
+            "completed_at": iso_timestamp(),
+            **stage_fields("completed"),
+        }
+        save_job_metadata(job_dir, metadata)
+        update_document_record(job_id, status="completed", op_rows=row_count)
+        record_processing_history(
+            job_id=job_id,
+            template_code="vision",
+            rules_count=row_count,
+            status="completed",
+            csv_exported=True,
+        )
+        _close_llm_queue(job_id, "completed")
+
+    except Exception as exc:
+        fail_job(job_dir, str(exc), template_code="vision")
+        _close_llm_queue(job_id, "failed")
+
+
+def _start_vision_background(
+    job_id: str,
+    job_dir: Path,
+    new_pdf_path: Path,
+    ref_pdf_path: Path,
+    ref_excel_path: Path,
+    aircraft_type: str,
+) -> None:
+    thread = threading.Thread(
+        target=_run_vision_job,
+        args=(job_id, job_dir, new_pdf_path, ref_pdf_path, ref_excel_path, aircraft_type),
+        daemon=True,
+        name=f"vision-job-{job_id}",
+    )
+    thread.start()
 
 
 @app.get("/status/<job_id>")

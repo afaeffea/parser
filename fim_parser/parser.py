@@ -57,6 +57,7 @@ MODERN_SYMPTOM_TABLE_RES = (
     re.compile(r"^№\s+Аварийно[‑-]сигнальное сообщение$"),
     re.compile(r"^Источник(?:\s+\S+)*\s+Краткое описание неисправности$"),
     re.compile(r"^1 2 3$"),
+    re.compile(r"^Параметр\s+IFDMU\b"),
 )
 LATIN_LOOKALIKE_MAP = str.maketrans(
     {
@@ -1025,7 +1026,7 @@ def normalize_symptom_row(row: str) -> str:
         return normalize_cas_message(row)
 
     alarm_first_match = re.match(
-        r"^(?P<alarm>.+?)\s+(?P<source>[A-Z]{2,}\d*(?:,\s*[A-Z]{2,}\d*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\- ]+)\b",
+        r"^(?P<alarm>.+?)\s+(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\- ]+)\b",
         row,
     )
     if alarm_first_match:
@@ -1041,7 +1042,7 @@ def normalize_symptom_row(row: str) -> str:
         )
 
     source_first_match = re.match(
-        r"^(?P<source>[A-Z]{2,}\d*(?:,\s*[A-Z]{2,}\d*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\-А-Я ]+)\b",
+        r"^(?P<source>[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*)\s+(?P<index>\d+)\s+(?P<fault>[A-Z0-9_\-А-Я ]+)\b",
         row,
     )
     if source_first_match:
@@ -1055,7 +1056,7 @@ def normalize_symptom_row(row: str) -> str:
             )
         )
 
-    if re.search(r"[A-Z]{2,}\d*(?:,\s*[A-Z]{2,}\d*)*", row):
+    if re.search(r"[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*\s+\d{3,5}", row):
         return normalize_cas_message(row)
     return row
 
@@ -1204,12 +1205,12 @@ def parse_symptoms_section(lines: list[str]) -> tuple[list[str], list[str], list
 
 
 def has_multiple_cas_signatures(row: str) -> bool:
-    signature_re = re.compile(r"[A-Z]{2,}\d*(?:,\s*[A-Z]{2,}\d*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
+    signature_re = re.compile(r"[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
     return len(signature_re.findall(row)) > 1 or "и/или" in row.lower() or "**" in row
 
 
 def has_primary_cas_signature(row: str) -> bool:
-    signature_re = re.compile(r"[A-Z]{2,}\d*(?:,\s*[A-Z]{2,}\d*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
+    signature_re = re.compile(r"[A-Z][A-Z0-9_-]*(?:,\s*[A-Z][A-Z0-9_-]*)*\s+\d{3,5}\s+[A-Z0-9_\-]+")
     return bool(signature_re.search(row))
 
 

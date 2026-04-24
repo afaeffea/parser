@@ -225,10 +225,33 @@
                 </option>
                 {% endfor %}
                 <option value="__llm__" data-llm="1">GPT-5.4 LLM-адаптация</option>
+                <option value="__vision__" data-vision="1">Vision-режим (эталонный документ)</option>
               </select>
               <p class="llm-toggle__desc" id="profile-hint" style="margin-top:.5rem">
                 Стандартный алгоритм FIM 2022 без LLM.
               </p>
+            </div>
+          </div>
+
+          <!-- Vision reference files (visible only when vision profile selected) -->
+          <div class="extract-grid is-hidden" id="vision-ref-panel" hidden>
+            <div class="form-card">
+              <label class="field-label" for="ref_pdf">Эталонный PDF <span style="color:var(--red)">*</span></label>
+              <label class="picker-display" for="ref_pdf" style="cursor:pointer">
+                <span id="ref-pdf-name">— Выберите эталонный PDF —</span>
+              </label>
+              <input id="ref_pdf" class="native-file-input" type="file" name="ref_pdf" accept="application/pdf" />
+            </div>
+            <div class="form-card">
+              <label class="field-label" for="ref_excel">Эталонный Excel (.xlsx / .csv) <span style="color:var(--red)">*</span></label>
+              <label class="picker-display" for="ref_excel" style="cursor:pointer">
+                <span id="ref-excel-name">— Выберите эталонный Excel —</span>
+              </label>
+              <input id="ref_excel" class="native-file-input" type="file" name="ref_excel" accept=".xlsx,.xls,.csv" />
+            </div>
+            <div class="form-card">
+              <label class="field-label" for="aircraft_type_vision">Тип ВС (необязательно)</label>
+              <input id="aircraft_type_vision" name="aircraft_type" type="text" class="field-input" placeholder="Например: RRJ-95" />
             </div>
           </div>
 
@@ -238,6 +261,7 @@
               <span class="hint-chip">Стандарт FIM 2022</span>
               <span class="hint-chip">Авто-детекция главы</span>
               <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>GPT-5.4 + reasoning</span>
+              <span class="hint-chip hint-chip--llm is-hidden" id="vision-chip" hidden>Vision · эталонный документ</span>
             </div>
           </div>
 
@@ -630,6 +654,18 @@
         const hiddenLlmFlag   = document.getElementById("hidden-llm-flag");
         const profileHint     = document.getElementById("profile-hint");
         const llmChip         = document.getElementById("llm-chip");
+        const visionPanel     = document.getElementById("vision-ref-panel");
+        const refPdfInput     = document.getElementById("ref_pdf");
+        const refExcelInput   = document.getElementById("ref_excel");
+        const refPdfName      = document.getElementById("ref-pdf-name");
+        const refExcelName    = document.getElementById("ref-excel-name");
+
+        refPdfInput?.addEventListener("change", () => {
+          if (refPdfName) refPdfName.textContent = refPdfInput.files?.[0]?.name || "— Выберите эталонный PDF —";
+        });
+        refExcelInput?.addEventListener("change", () => {
+          if (refExcelName) refExcelName.textContent = refExcelInput.files?.[0]?.name || "— Выберите эталонный Excel —";
+        });
 
         if (!form || !submitButton || !window.fetch || !fileInput) {
           return;
@@ -649,15 +685,25 @@
 
         function syncProfileSelect() {
           if (!profileSelect) return;
-          const val   = profileSelect.value;
-          const isLlm = val === "__llm__" || profileSelect.selectedOptions[0]?.dataset.llm === "1";
+          const val      = profileSelect.value;
+          const isLlm    = val === "__llm__" || profileSelect.selectedOptions[0]?.dataset.llm === "1";
+          const isVision = val === "__vision__" || profileSelect.selectedOptions[0]?.dataset.vision === "1";
           if (hiddenLlmFlag) hiddenLlmFlag.value = isLlm ? "on" : "";
-          if (hiddenTplCode) hiddenTplCode.value  = (val === "__llm__") ? "fim2022" : val;
+          if (hiddenTplCode) hiddenTplCode.value  = (val === "__llm__") ? "fim2022" : (val === "__vision__" ? "vision" : val);
           if (llmChip)  { llmChip.hidden = !isLlm; llmChip.classList.toggle("is-hidden", !isLlm); }
+          const visionChip = document.getElementById("vision-chip");
+          if (visionChip) { visionChip.hidden = !isVision; visionChip.classList.toggle("is-hidden", !isVision); }
+          if (visionPanel) {
+            visionPanel.hidden = !isVision;
+            visionPanel.classList.toggle("is-hidden", !isVision);
+          }
           if (profileHint) {
-            profileHint.textContent = isLlm
-              ? "GPT-5.4 проверит документ на расхождения с FIM 2022 и автоматически обновит профиль."
-              : "Стандартный алгоритм FIM 2022 без LLM.";
+            if (isVision)
+              profileHint.textContent = "ChatGPT Vision видит страницы эталонного РПУН и его Excel, затем извлекает данные из нового документа по той же схеме.";
+            else if (isLlm)
+              profileHint.textContent = "GPT-5.4 проверит документ на расхождения с FIM 2022 и автоматически обновит профиль.";
+            else
+              profileHint.textContent = "Стандартный алгоритм FIM 2022 без LLM.";
           }
         }
 
@@ -902,10 +948,22 @@
             return;
           }
 
+          const isVision = profileSelect?.value === "__vision__";
+
+          // Vision-mode extra validation
+          if (isVision) {
+            if (!refPdfInput?.files?.length) { setError("Загрузите эталонный PDF для Vision-режима."); return; }
+            if (!refExcelInput?.files?.length) { setError("Загрузите эталонный Excel для Vision-режима."); return; }
+          }
+
           openProgressPanel();
 
+          const actionUrl = isVision
+            ? "{{ url_for('vision_parse') }}"
+            : form.getAttribute("action");
+
           try {
-            const response = await fetch(form.action, {
+            const response = await fetch(actionUrl, {
               method: "POST",
               body: new FormData(form),
               headers: {
@@ -922,8 +980,8 @@
             paintProgress(6, "PDF сохранен на сервере", 0);
             pollJob(payload.status_url, payload.redirect_url);
 
-            // Start LLM chat stream if LLM profile was selected
-            if (hiddenLlmFlag && hiddenLlmFlag.value === "on") {
+            // Start LLM/Vision chat stream
+            if ((hiddenLlmFlag && hiddenLlmFlag.value === "on") || isVision) {
               startLlmChat(payload.job_id);
             }
           } catch (error) {
