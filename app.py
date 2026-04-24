@@ -1510,10 +1510,10 @@ def api_test_openai():
         import httpx as _hx
     except ImportError:
         return jsonify({"ok": False, "error": "httpx не установлен"}), 500
-    api_key = os.getenv("OPENAI_API_KEY") or get_setting("openai_api_key")
+    api_key = get_setting("openai_api_key") or os.getenv("OPENAI_API_KEY")
     if not api_key:
         return jsonify({"ok": False, "error": "API ключ не настроен"})
-    proxy = os.getenv("OPENAI_PROXY") or get_setting("openai_proxy")
+    proxy = get_setting("openai_proxy") or os.getenv("OPENAI_PROXY")
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
         kw: dict = {"timeout": 12, "headers": headers}
@@ -1537,10 +1537,10 @@ def api_openai_usage():
         import httpx as _hx
     except ImportError:
         return jsonify({"error": "httpx не установлен"}), 500
-    api_key = os.getenv("OPENAI_API_KEY") or get_setting("openai_api_key")
+    api_key = get_setting("openai_api_key") or os.getenv("OPENAI_API_KEY")
     if not api_key:
         return jsonify({"error": "API ключ не настроен"}), 400
-    proxy = os.getenv("OPENAI_PROXY") or get_setting("openai_proxy")
+    proxy = get_setting("openai_proxy") or os.getenv("OPENAI_PROXY")
     today = datetime.now()
     start = today.replace(day=1).strftime("%Y-%m-%d")
     end = today.strftime("%Y-%m-%d")

@@ -426,7 +426,7 @@ class ParserAdaptationAnalyzer:
 
     def _build_client(self) -> Any:
         from .storage import get_setting as _gs
-        api_key = os.getenv("OPENAI_API_KEY") or _gs("openai_api_key")
+        api_key = _gs("openai_api_key") or os.getenv("OPENAI_API_KEY")
         if not api_key:
             raise RuntimeError("Не найден OPENAI_API_KEY. Укажите ключ API в разделе Настройки.")
 
@@ -436,7 +436,7 @@ class ParserAdaptationAnalyzer:
         except ImportError as exc:
             raise RuntimeError("Не установлена библиотека openai. Выполните установку зависимостей.") from exc
 
-        proxy = os.getenv("OPENAI_PROXY") or _gs("openai_proxy")
+        proxy = _gs("openai_proxy") or os.getenv("OPENAI_PROXY")
         http_client = _httpx.Client(proxy=proxy, timeout=DEFAULT_TIMEOUT_SEC) if proxy else None
         return OpenAI(api_key=api_key, http_client=http_client)
 
