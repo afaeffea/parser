@@ -486,9 +486,17 @@
             <h2 class="settings-card__title">🌐 Прокси</h2>
             <div class="settings-field">
               <label class="field-label" for="s-proxy">URL Прокси</label>
-              <input type="text" id="s-proxy" class="field-input"
-                     placeholder="ip:port или ip:port:user:pass">
-              <p class="settings-hint">Форматы: <code>ip:port</code> · <code>ip:port:user:pass</code> · <code>socks5://ip:port</code> · <code>http://user:pass@ip:port</code></p>
+              <div class="proxy-row">
+                <select id="s-proxy-scheme" class="proxy-scheme">
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                  <option value="socks4">SOCKS4</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+                <input type="text" id="s-proxy" class="field-input"
+                       placeholder="ip:port или ip:port:user:pass">
+              </div>
+              <p class="settings-hint">Пример: <code>1.2.3.4:8080</code> или <code>1.2.3.4:8080:user:pass</code></p>
             </div>
             <div class="settings-actions">
               <button type="button" class="button button--ghost button--small" id="s-test-proxy">⚡ Проверить прокси</button>
@@ -1487,7 +1495,16 @@
             const hint = byId('s-api-key-hint');
             if (hint) hint.textContent = d.api_key_set ? `Текущий: ${d.api_key_hint}` : 'Не настроен';
             const m = byId('s-model'); if (m) m.value = d.model || '';
-            const p = byId('s-proxy'); if (p) p.value = d.proxy || '';
+            const rawProxy = d.proxy || '';
+            const schemeMatch = rawProxy.match(/^(https?|socks[45]):\/\//);
+            if (schemeMatch) {
+              const sel = byId('s-proxy-scheme');
+              if (sel) sel.value = schemeMatch[1];
+              const p = byId('s-proxy');
+              if (p) p.value = rawProxy.replace(/^[^/]+:\/\/([^@]+@)?/, '');
+            } else {
+              const p = byId('s-proxy'); if (p) p.value = rawProxy;
+            }
           } catch(_) {}
         }
 
@@ -1523,9 +1540,17 @@
           } catch(e) { showStatus('s-api-status', false, `✗ ${e.message}`); }
         });
 
+        function buildProxyValue() {
+          const val = byId('s-proxy')?.value.trim() || '';
+          if (!val) return '';
+          if (val.includes('://')) return val;
+          const scheme = byId('s-proxy-scheme')?.value || 'http';
+          return `${scheme}://${val}`;
+        }
+
         // Save Proxy
         byId('s-save-proxy')?.addEventListener('click', async () => {
-          const proxy = byId('s-proxy')?.value.trim() || '';
+          const proxy = buildProxyValue();
           try {
             const r = await fetch('/api/settings', {
               method: 'POST',
@@ -1568,7 +1593,7 @@
         byId('s-test-proxy')?.addEventListener('click', async () => {
           const btn = byId('s-test-proxy');
           btn.disabled = true; btn.textContent = '…';
-          const proxy = byId('s-proxy')?.value.trim();
+          const proxy = buildProxyValue();
           if (proxy !== undefined) {
             await fetch('/api/settings', {
               method: 'POST', headers: {'Content-Type': 'application/json'},
