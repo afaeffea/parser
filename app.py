@@ -18,6 +18,8 @@ from fim_parser import Fim2010Parser
 from fim_parser.csv_export import (
     ADAPTIVE_LLM_EXPORT_CSV,
     ADAPTIVE_LLM_EXPORT_JSON,
+    EXMAN_DYNAMIC_CSV,
+    OP_DYNAMIC_CSV,
     OP_HEADER,
     build_adaptive_llm_export,
     split_fim22_symptom,
@@ -415,12 +417,16 @@ def result(job_id: str):
         if f not in _hidden_names and not any(f.endswith(s) for s in _hidden_suffixes)
     ]
     has_adaptive_csv = any(name.startswith("adaptive_") and name.endswith(".csv") for name in visible_files)
+    has_op_dynamic = OP_DYNAMIC_CSV in visible_files
+    has_exman_dynamic = EXMAN_DYNAMIC_CSV in visible_files
     return render_template(
         "result.html",
         job_id=job_id,
         files=visible_files,
         metadata=metadata,
         has_adaptive_csv=has_adaptive_csv,
+        has_op_dynamic=has_op_dynamic,
+        has_exman_dynamic=has_exman_dynamic,
         dashboard=build_dashboard_state(selected_job_id=job_id),
         role_label=ROLE_LABEL,
     )
@@ -437,7 +443,7 @@ def download(job_id: str, filename: str):
 @app.get("/editor/<job_id>/<file_type>")
 def csv_editor_data(job_id: str, file_type: str):
     """Return CSV content as JSON {filename, headers, rows} for the in-browser editor."""
-    if file_type not in ("op", "exman", "adaptive"):
+    if file_type not in ("op", "exman", "adaptive", "op_dynamic", "exman_dynamic"):
         abort(400)
     job_dir = GENERATED_DIR / job_id
     if not job_dir.exists():
@@ -465,7 +471,7 @@ def csv_editor_data(job_id: str, file_type: str):
 @app.post("/editor/<job_id>/<file_type>")
 def csv_editor_save(job_id: str, file_type: str):
     """Persist edited CSV rows back to disk."""
-    if file_type not in ("op", "exman", "adaptive"):
+    if file_type not in ("op", "exman", "adaptive", "op_dynamic", "exman_dynamic"):
         abort(400)
     job_dir = GENERATED_DIR / job_id
     if not job_dir.exists():
@@ -500,6 +506,12 @@ def resolve_editor_csv_name(files: list[str], metadata: dict[str, Any], file_typ
         return first_matching(files, lambda n: n.startswith("op_rrj95.") and n.endswith(".csv"))
     if file_type == "exman":
         return first_matching(files, lambda n: n.startswith("exman_rrj95.") and n.endswith(".csv"))
+    if file_type == "op_dynamic":
+        explicit = str(metadata.get("op_dynamic_filename") or "").strip()
+        return explicit if explicit and explicit in files else first_matching(files, lambda n: n == OP_DYNAMIC_CSV)
+    if file_type == "exman_dynamic":
+        explicit = str(metadata.get("exman_dynamic_filename") or "").strip()
+        return explicit if explicit and explicit in files else first_matching(files, lambda n: n == EXMAN_DYNAMIC_CSV)
 
     explicit = str(metadata.get("adaptive_csv_filename") or "").strip()
     if explicit and explicit in files:
@@ -718,6 +730,8 @@ def process_job(
     exman_rows = 0
     op_rows = 0
     adaptive_rows = 0
+    op_dynamic_rows = 0
+    exman_dynamic_rows = 0
     work_items = []
     profile_updated = False
 
@@ -753,6 +767,8 @@ def process_job(
     op_path = job_dir / op_name
     adaptive_csv_path = job_dir / adaptive_csv_name
     adaptive_json_path = job_dir / adaptive_json_name
+    op_dynamic_path = job_dir / OP_DYNAMIC_CSV
+    exman_dynamic_path = job_dir / EXMAN_DYNAMIC_CSV
     zip_path = job_dir / f"rrj95_{section_code}_{job_id}.zip"
 
     update_job_metadata(
@@ -808,9 +824,9 @@ def process_job(
                     pass
 
             if llm_extraction_needed:
-                # ── Single unified call: analysis + extraction ───────────────
+                # ── Single unified call: analysis + extraction + dynamic tables ─
                 try:
-                    report, llm_items = analyzer.analyze_and_extract(
+                    report, llm_items, op_dyn, exman_dyn = analyzer.analyze_and_extract(
                         pdf_path=pdf_path,
                         job_dir=job_dir,
                         local_parse_summary=local_summary,
@@ -831,6 +847,15 @@ def process_job(
                                 indent=2,
                             ),
                             encoding="utf-8",
+                        )
+                    # Write dynamic tables (LLM-chosen columns)
+                    if op_dyn.get("columns"):
+                        op_dynamic_rows = write_adaptive_llm_csv(
+                            op_dyn["columns"], op_dyn["rows"], op_dynamic_path
+                        )
+                    if exman_dyn.get("columns"):
+                        exman_dynamic_rows = write_adaptive_llm_csv(
+                            exman_dyn["columns"], exman_dyn["rows"], exman_dynamic_path
                         )
                     write_analysis_artifacts(job_dir, report)
                     analysis_summary = report.get("summary", "")
@@ -895,7 +920,7 @@ def process_job(
             zip_path,
             exman_path,
             op_path,
-            extra_paths=[adaptive_csv_path, adaptive_json_path],
+            extra_paths=[adaptive_csv_path, adaptive_json_path, op_dynamic_path, exman_dynamic_path],
         )
     except Exception as exc:
         return fail_job(
@@ -935,6 +960,10 @@ def process_job(
             "adaptive_rows": adaptive_rows,
             "adaptive_csv_filename": adaptive_csv_name if adaptive_csv_path.exists() else "",
             "adaptive_json_filename": adaptive_json_name if adaptive_json_path.exists() else "",
+            "op_dynamic_rows": op_dynamic_rows,
+            "exman_dynamic_rows": exman_dynamic_rows,
+            "op_dynamic_filename": OP_DYNAMIC_CSV if op_dynamic_path.exists() else "",
+            "exman_dynamic_filename": EXMAN_DYNAMIC_CSV if exman_dynamic_path.exists() else "",
             "error_message": "",
             "files": list_job_files(job_dir),
             "completed_at": iso_timestamp(),

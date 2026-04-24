@@ -50,6 +50,8 @@ OP_HEADER = [
 
 ADAPTIVE_LLM_EXPORT_CSV = "adaptive_llm_export.csv"
 ADAPTIVE_LLM_EXPORT_JSON = "adaptive_llm_export.json"
+OP_DYNAMIC_CSV = "op_dynamic.csv"
+EXMAN_DYNAMIC_CSV = "exman_dynamic.csv"
 
 _SOURCE_TOKEN_RE = r"[A-Z][A-Z0-9-]*"
 ENTRY_START_RE = re.compile(

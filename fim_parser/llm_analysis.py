@@ -16,10 +16,10 @@ from .models import WorkItem
 
 load_project_env()
 
-DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.4")
+DEFAULT_ANALYSIS_MODEL = os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.5")
 DEFAULT_REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "high")
 DEFAULT_TEMPERATURE_RAW = os.getenv("OPENAI_ANALYSIS_TEMPERATURE", "0.1")
-DEFAULT_PAGE_LIMIT = int(os.getenv("OPENAI_ANALYSIS_PAGE_LIMIT", "30"))
+DEFAULT_PAGE_LIMIT = int(os.getenv("OPENAI_ANALYSIS_PAGE_LIMIT", "300"))
 DEFAULT_TIMEOUT_SEC = int(os.getenv("OPENAI_ANALYSIS_TIMEOUT_SEC", "600"))
 DEFAULT_POLL_INTERVAL_SEC = int(os.getenv("OPENAI_ANALYSIS_POLL_INTERVAL_SEC", "5"))
 
@@ -187,6 +187,24 @@ UNIFIED_SCHEMA: dict[str, Any] = {
         },
         "migration_plan": {"type": "array", "items": {"type": "string"}},
         "risks": {"type": "array", "items": {"type": "string"}},
+        "op_dynamic_table": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "columns": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+            },
+            "required": ["columns", "rows"],
+        },
+        "exman_dynamic_table": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "columns": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+            },
+            "required": ["columns", "rows"],
+        },
         "work_items": {
             "type": "array",
             "items": {
@@ -223,7 +241,8 @@ UNIFIED_SCHEMA: dict[str, Any] = {
     },
     "required": [
         "detected_document", "compatibility_assessment", "summary", "parser_match",
-        "rewrite_tasks", "extraction_blueprint", "migration_plan", "risks", "work_items",
+        "rewrite_tasks", "extraction_blueprint", "migration_plan", "risks",
+        "op_dynamic_table", "exman_dynamic_table", "work_items",
     ],
 }
 
@@ -625,13 +644,12 @@ class ParserAdaptationAnalyzer:
         aircraft_type: str = "",
         progress_callback: Callable[[str], None] | None = None,
         log_callback: Callable[[dict], None] | None = None,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         """
-        Single LLM call that returns both the structural analysis report and
-        extracted work items. Use this instead of calling analyze_pdf() +
-        extract_work_items() separately when confidence is below threshold.
+        Single LLM call that returns the structural analysis report, extracted
+        work items, and two dynamic tables (OP and EXMAN) with LLM-chosen columns.
 
-        Returns: (analysis_report_dict, work_items_list)
+        Returns: (analysis_report_dict, work_items_list, op_dynamic_table, exman_dynamic_table)
         """
         def _log(text: str) -> None:
             if log_callback:
@@ -675,7 +693,9 @@ class ParserAdaptationAnalyzer:
             "excerpt_pdf": excerpt_path.name,
         }
         work_items = payload.pop("work_items", [])
-        return payload, work_items
+        op_dynamic = payload.pop("op_dynamic_table", {"columns": [], "rows": []})
+        exman_dynamic = payload.pop("exman_dynamic_table", {"columns": [], "rows": []})
+        return payload, work_items, op_dynamic, exman_dynamic
 
 
 def _find_content_start_page(pdf_path: Path, total_pages: int, scan_limit: int = 250) -> int:
@@ -823,8 +843,8 @@ def build_analysis_prompt(
 
         ## Task
         Compare this document's structure against the parser logic above and answer:
-        1. Assess compatibility: "full" (parser works as-is), "partial" (some sections
-           fail or produce empty output), or "minimal" (parser extracts little or nothing).
+        1. Assess compatibility: "compatible" (parser works as-is), "partial" (some sections
+           fail or produce empty output), or "needs_rewrite" (parser extracts little or nothing).
         2. For every incompatibility, identify the exact parser function or regex pattern
            that fails and explain precisely how the document deviates from the expected pattern.
         3. Propose concrete, actionable rewrite tasks with priority HIGH / MEDIUM / LOW.
@@ -874,7 +894,7 @@ def build_unified_prompt(
         Parser run result on this document:
         {json.dumps(local_parse_summary, indent=2)}
 
-        Assess compatibility: "full" / "partial" / "minimal" / "unknown".
+        Assess compatibility: "compatible" / "partial" / "needs_rewrite" / "unknown".
         List rewrite tasks with priority HIGH / MEDIUM / LOW.
         Cite evidence_pages for every finding. Do not reference pages outside the fragment.
 
@@ -902,6 +922,29 @@ def build_unified_prompt(
         - Preserve original language (Russian / English / mixed) for all string values.
         - Capture EVERY transition row — omitting steps is worse than an incomplete result.
         - Preserve original step numbering (1., A., NOTE:, etc.) as part of the step text.
+
+        ═══════════════════════════════════════════════════════
+        PART 3 — DYNAMIC TABLE EXTRACTION
+        ═══════════════════════════════════════════════════════
+        Create two tables with column names you choose yourself based on the document structure.
+
+        op_dynamic_table — operations / work procedure table:
+        - Choose columns that best describe how work procedures are organised in THIS document.
+        - Typical candidates: work code, system name, BSTO source, alarm index, fault description,
+          procedure step, check result, next action, documentation reference, etc.
+        - One row = one procedure step or transition.
+
+        exman_dynamic_table — fault / maintenance table:
+        - Choose columns that best describe fault data in THIS document.
+        - Typical candidates: fault code, BSTO source, index, short description,
+          SEI signal, local signal, observed fault, possible cause, documentation, system, etc.
+        - One row = one fault / cause combination.
+
+        Rules for dynamic tables:
+        - Use column names in the same language as the document (Russian if mixed).
+        - Do NOT copy the fixed OP_HEADER / EXMAN_HEADER names — adapt to this document.
+        - Cover ALL extracted data. Empty value = "".
+        - Keep rows consistent with the chosen columns (same count per row).
 
         Return ONLY valid JSON matching the provided schema. No markdown, no explanations.
         """

@@ -142,6 +142,12 @@
           <div class="sheet-tabs">
             <button class="sheet-tab is-active" data-sheet-tab="op">OP — Операции</button>
             <button class="sheet-tab" data-sheet-tab="exman">EXMAN — Неисправности</button>
+            {% if has_op_dynamic %}
+            <button class="sheet-tab" data-sheet-tab="op_dynamic">OP Dynamic — LLM колонки</button>
+            {% endif %}
+            {% if has_exman_dynamic %}
+            <button class="sheet-tab" data-sheet-tab="exman_dynamic">EXMAN Dynamic — LLM колонки</button>
+            {% endif %}
             {% if has_adaptive_csv %}
             <button class="sheet-tab" data-sheet-tab="adaptive">ADAPTIVE — Авто-адаптация</button>
             {% endif %}
