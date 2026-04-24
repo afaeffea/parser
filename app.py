@@ -58,6 +58,7 @@ from fim_parser.storage import (
     set_setting,
     get_all_settings,
     normalize_proxy,
+    delete_document as delete_document_record,
 )
 
 
@@ -78,7 +79,7 @@ JOB_STAGES: dict[str, dict[str, Any]] = {
     "writing_csv": {"label": "Формируем CSV-файлы", "progress": 48, "step": 2},
     "llm_extracting_excerpt": {"label": "Вырезаем первые 30 страниц для анализа", "progress": 62, "step": 3},
     "llm_uploading_excerpt": {"label": "Загружаем PDF-фрагмент в OpenAI", "progress": 70, "step": 3},
-    "llm_requesting_analysis": {"label": "Запускаем GPT-5.4 reasoning-анализ", "progress": 80, "step": 3},
+    "llm_requesting_analysis": {"label": "Запускаем LLM reasoning-анализ", "progress": 80, "step": 3},
     "llm_waiting_for_result": {"label": "Ожидаем завершение LLM-анализа", "progress": 88, "step": 3},
     "archiving": {"label": "Собираем итоговый архив", "progress": 95, "step": 4},
     "completed": {"label": "Результаты готовы", "progress": 100, "step": 4},
@@ -1661,7 +1662,7 @@ def api_get_settings():
         "api_key_set": bool(raw_key),
         "api_key_hint": hint,
         "proxy": s.get("openai_proxy", "") or os.getenv("OPENAI_PROXY", ""),
-        "model": s.get("openai_model", "") or os.getenv("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+        "model": s.get("openai_model", "") or os.getenv("OPENAI_ANALYSIS_MODEL", ""),
     })
 
 
@@ -1706,6 +1707,20 @@ def api_test_openai():
         return jsonify({"ok": False, "error": str(exc)})
 
 
+@app.post("/jobs/<job_id>/delete")
+def delete_job(job_id: str):
+    import shutil
+    job_dir = GENERATED_DIR / job_id
+    if not job_dir.exists():
+        return jsonify({"error": "Задача не найдена."}), 404
+    try:
+        shutil.rmtree(str(job_dir))
+    except Exception as exc:
+        return jsonify({"error": f"Не удалось удалить файлы: {exc}"}), 500
+    delete_document_record(job_id)
+    return jsonify({"ok": True, "job_id": job_id})
+
+
 @app.get("/api/openai/usage")
 def api_openai_usage():
     try:
@@ -1721,18 +1736,38 @@ def api_openai_usage():
     end = today.strftime("%Y-%m-%d")
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
-        kw: dict = {"timeout": 15, "headers": headers}
+        kw: dict[str, Any] = {"timeout": 20, "headers": headers}
         if proxy:
             kw["proxy"] = proxy
         with _hx.Client(**kw) as client:
             u = client.get(
-                f"https://api.openai.com/v1/dashboard/billing/usage"
-                f"?start_date={start}&end_date={end}"
+                "https://api.openai.com/v1/usage",
+                params={"date": today.strftime("%Y-%m-%d")},
             )
+            # Fallback: legacy billing endpoint (older accounts)
+            if u.status_code in (401, 403, 404):
+                u = client.get(
+                    "https://api.openai.com/v1/dashboard/billing/usage",
+                    params={"start_date": start, "end_date": end},
+                )
             s = client.get("https://api.openai.com/v1/dashboard/billing/subscription")
+
+        if u.status_code not in (200, 404):
+            return jsonify({"error": f"OpenAI вернул {u.status_code}: {u.text[:200]}"}), 502
+
         usage = u.json() if u.status_code == 200 else {}
         sub   = s.json() if s.status_code == 200 else {}
-        cents = float(usage.get("total_usage", 0) or 0)
+
+        # New usage API returns {"object":"list","data":[...]}
+        # Legacy returns {"total_usage": <cents>}
+        if "data" in usage:
+            cents = sum(
+                float(item.get("cost", 0) or 0) * 100
+                for item in usage.get("data", [])
+            )
+        else:
+            cents = float(usage.get("total_usage", 0) or 0)
+
         limit = sub.get("hard_limit_usd") or sub.get("system_hard_limit_usd")
         return jsonify({
             "used_usd":      round(cents / 100, 4),
@@ -1740,7 +1775,6 @@ def api_openai_usage():
             "remaining_usd": round(float(limit) - cents / 100, 4) if limit is not None else None,
             "period_start":  start,
             "period_end":    end,
-            "daily_costs":   usage.get("daily_costs", []),
         })
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500

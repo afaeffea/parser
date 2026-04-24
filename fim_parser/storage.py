@@ -37,7 +37,7 @@ DEFAULT_TEMPLATES = [
         "description": (
             "Основной профиль извлечения. При включённой LLM-адаптации система сначала "
             "применяет этот профиль, а затем автоматически исправляет расхождения через "
-            "GPT-5.4 и обновляет профиль для следующих документов."
+            "LLM и обновляет профиль для следующих документов."
         ),
         "fields": [
             ("document_code", 1, True),
@@ -869,17 +869,41 @@ def record_processing_history(
         )
 
 def normalize_proxy(proxy: str) -> str:
-    """Convert ip:port or ip:port:user:pass to a full proxy URL."""
+    """Convert any proxy format to scheme://user:pass@host:port."""
     proxy = proxy.strip()
-    if not proxy or "://" in proxy:
+    if not proxy:
         return proxy
-    parts = proxy.split(":")
+
+    scheme = "http"
+    rest = proxy
+    if "://" in proxy:
+        scheme, rest = proxy.split("://", 1)
+        # Strip possible user@host leftover from a previous bad normalization
+        if "@" in rest:
+            return proxy  # already correct canonical form
+
+    parts = rest.split(":")
     if len(parts) == 2:
-        return f"http://{parts[0]}:{parts[1]}"
+        # host:port
+        return f"{scheme}://{parts[0]}:{parts[1]}"
     if len(parts) == 4:
+        # host:port:user:pass  (common copy-paste format)
         host, port, user, password = parts
-        return f"http://{user}:{password}@{host}:{port}"
+        return f"{scheme}://{user}:{password}@{host}:{port}"
+    if len(parts) == 3:
+        # host:port:user — rare, return best-effort
+        host, port, user = parts
+        return f"{scheme}://{user}@{host}:{port}"
     return proxy
+
+
+def delete_document(job_id: str) -> bool:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM documents WHERE job_id = ?",
+            (job_id,),
+        )
+    return cursor.rowcount > 0
 
 
 def get_setting(key: str, default: str = "") -> str:

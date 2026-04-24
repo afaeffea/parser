@@ -38,7 +38,7 @@
         <span class="topbar__logo">БЗ</span>
         <div>
           <p class="topbar__title">АвиаБЗ — Система формирования баз знаний</p>
-          <p class="topbar__subtitle">Самоадаптирующийся парсер РПУН · GPT-5.4</p>
+          <p class="topbar__subtitle">Самоадаптирующийся парсер РПУН</p>
         </div>
       </div>
 
@@ -224,7 +224,7 @@
                   {{ template.title }}
                 </option>
                 {% endfor %}
-                <option value="__llm__" data-llm="1">GPT-5.4 LLM-адаптация</option>
+                <option value="__llm__" data-llm="1">LLM LLM-адаптация</option>
                 <option value="__vision__" data-vision="1">Vision-режим (эталонный документ)</option>
               </select>
               <p class="llm-toggle__desc" id="profile-hint" style="margin-top:.5rem">
@@ -260,7 +260,7 @@
             <div class="extract-hint">
               <span class="hint-chip">Стандарт FIM 2022</span>
               <span class="hint-chip">Авто-детекция главы</span>
-              <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>GPT-5.4 + reasoning</span>
+              <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>LLM + reasoning</span>
               <span class="hint-chip hint-chip--llm is-hidden" id="vision-chip" hidden>Vision · эталонный документ</span>
             </div>
           </div>
@@ -305,7 +305,7 @@
           <div class="llm-chat is-hidden" id="llm-chat" hidden>
             <div class="llm-chat__header">
               <span class="llm-chat__dot"></span>
-              <span>GPT-5.4 · reasoning</span>
+              <span>LLM · reasoning</span>
             </div>
             <div class="llm-chat__log" id="llm-chat-log"></div>
           </div>
@@ -391,6 +391,7 @@
                 <th>Статус</th>
                 <th>Правил</th>
                 <th>CSV</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -407,6 +408,10 @@
                   {% else %}
                   <span class="badge badge--muted">{{ item.csv_label }}</span>
                   {% endif %}
+                </td>
+                <td>
+                  <button class="button button--ghost button--small" style="color:var(--red,#e53e3e)"
+                    data-delete-job="{{ item.job_id }}" title="Удалить">✕</button>
                 </td>
               </tr>
               {% else %}
@@ -701,7 +706,7 @@
             if (isVision)
               profileHint.textContent = "ChatGPT Vision видит страницы эталонного РПУН и его Excel, затем извлекает данные из нового документа по той же схеме.";
             else if (isLlm)
-              profileHint.textContent = "GPT-5.4 проверит документ на расхождения с FIM 2022 и автоматически обновит профиль.";
+              profileHint.textContent = "LLM проверит документ на расхождения с FIM 2022 и автоматически обновит профиль.";
             else
               profileHint.textContent = "Стандартный алгоритм FIM 2022 без LLM.";
           }
@@ -1535,7 +1540,34 @@
         };
 
         // Click on history rows
-        document.querySelector("[data-view='history']")?.addEventListener("click", e => {
+        document.querySelector("[data-view='history']")?.addEventListener("click", async e => {
+          // Delete button
+          const delBtn = e.target.closest("[data-delete-job]");
+          if (delBtn) {
+            e.stopPropagation();
+            const jid = delBtn.dataset.deleteJob;
+            const rowEl = delBtn.closest("tr");
+            const name = rowEl?.querySelector("td:nth-child(2)")?.textContent?.trim() || jid;
+            if (!window.confirm(`Удалить «${name}» и все файлы?`)) return;
+            delBtn.disabled = true;
+            try {
+              const r = await fetch(`/jobs/${jid}/delete`, {
+                method: "POST",
+                headers: { Accept: "application/json" },
+              });
+              const d = await r.json();
+              if (!r.ok || d.error) throw new Error(d.error || "Ошибка");
+              rowEl?.remove();
+              if (histJobId === jid) {
+                resultPanel.hidden = true; resultPanel.classList.add("is-hidden");
+              }
+              window.showToast?.("Запись удалена", "success");
+            } catch (err) {
+              window.showToast?.(`Ошибка: ${err.message}`, "error");
+              delBtn.disabled = false;
+            }
+            return;
+          }
           const row = e.target.closest(".history-row[data-history-job]");
           if (row) window.openHistoryResult(row.dataset.historyJob);
         });
