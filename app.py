@@ -56,6 +56,7 @@ from fim_parser.storage import (
     get_setting,
     set_setting,
     get_all_settings,
+    normalize_proxy,
 )
 
 
@@ -1496,7 +1497,7 @@ def api_save_settings():
     key_val = str(data.get("api_key", "")).strip()
     if key_val and "…" not in key_val:
         set_setting("openai_api_key", key_val)
-    proxy_val = str(data.get("proxy", "")).strip()
+    proxy_val = normalize_proxy(str(data.get("proxy", "")))
     set_setting("openai_proxy", proxy_val)
     model_val = str(data.get("model", "")).strip()
     if model_val:

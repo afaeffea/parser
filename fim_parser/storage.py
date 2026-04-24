@@ -868,6 +868,20 @@ def record_processing_history(
             (document["id"], template_id, rules_count, status, int(csv_exported)),
         )
 
+def normalize_proxy(proxy: str) -> str:
+    """Convert ip:port or ip:port:user:pass to a full proxy URL."""
+    proxy = proxy.strip()
+    if not proxy or "://" in proxy:
+        return proxy
+    parts = proxy.split(":")
+    if len(parts) == 2:
+        return f"http://{parts[0]}:{parts[1]}"
+    if len(parts) == 4:
+        host, port, user, password = parts
+        return f"http://{user}:{password}@{host}:{port}"
+    return proxy
+
+
 def get_setting(key: str, default: str = "") -> str:
     with get_connection() as connection:
         row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
