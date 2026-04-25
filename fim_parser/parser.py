@@ -137,17 +137,28 @@ _CID_MAP: dict[str, str] = _lp.get_cid_map()
 SECTION_HEADER_RE: re.Pattern = _build_section_header_re()
 
 
-def reload_patterns() -> None:
+_ACTIVE_FAMILY: str = "default"
+
+
+def reload_patterns(family: str = "default") -> None:
     """
     Reload learned_patterns from disk and refresh all module-level matching
     state: CID replacement table, SECTION_KEYS aliases, SECTION_HEADER_RE.
-    Call this after saving new patterns via learned_patterns.update_from_blueprint().
+
+    Family-specific learned aliases (saved by `update_from_blueprint(family=...)`)
+    are merged on top of the global defaults so subsequent parser runs actually
+    use the adaptation that was learned for this aircraft type.
     """
-    global SECTION_HEADER_RE, _CID_MAP
+    global SECTION_HEADER_RE, _CID_MAP, _ACTIVE_FAMILY
     _lp.invalidate_cache()
-    _CID_MAP = _lp.get_cid_map()
-    SECTION_KEYS.update(_lp.get_section_aliases())
+    _ACTIVE_FAMILY = family or "default"
+    _CID_MAP = _lp.get_cid_map(_ACTIVE_FAMILY)
+    SECTION_KEYS.update(_lp.get_section_aliases(_ACTIVE_FAMILY))
     SECTION_HEADER_RE = _build_section_header_re()
+
+
+def get_active_family() -> str:
+    return _ACTIVE_FAMILY
 
 
 SECTION_NUMBERS = {

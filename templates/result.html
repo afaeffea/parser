@@ -118,7 +118,7 @@
         {% elif metadata.get('llm_analysis_enabled') %}
           {% set compat = metadata.get('analysis_compatibility', '') | lower %}
           {% set task_count = metadata.get('analysis_task_count', 0) %}
-          {% if compat in ['compatible', 'full'] %}
+          {% if compat == 'compatible' %}
           <div class="warning-banner warning-banner--success">
             ✓ Документ полностью соответствует стандарту FIM 2022. LLM подтвердил структуру без изменений.
           </div>
@@ -126,13 +126,13 @@
           <div class="warning-banner">
             LLM адаптировал {{ task_count }} {{ task_count | pluralize('раздел', 'раздела', 'разделов') }}, структура которых отличалась от стандарта FIM 2022. Данные в CSV скорректированы автоматически.
           </div>
-          {% elif compat in ['needs_rewrite', 'minimal'] %}
+          {% elif compat == 'needs_rewrite' %}
           <div class="warning-banner warning-banner--danger">
             Документ существенно отличается от стандарта FIM 2022. LLM скорректировал {{ task_count }} {{ task_count | pluralize('раздел', 'раздела', 'разделов') }}. Рекомендуется проверить CSV вручную.
           </div>
           {% else %}
           <div class="warning-banner">
-            LLM-анализ выполнен. {% if task_count %}Скорректировано разделов: {{ task_count }}.{% endif %}
+            LLM-анализ выполнен.{% if task_count %} Скорректировано разделов: {{ task_count }}.{% endif %}
           </div>
           {% endif %}
         {% endif %}

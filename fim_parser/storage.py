@@ -143,13 +143,34 @@ class ManagedConnection:
         return False
 
 
+_SQLITE_INITIALIZED = False
+
+
+def _ensure_sqlite_journal(raw: Any) -> None:
+    """Apply WAL + busy_timeout pragmas exactly once per process to allow
+    concurrent reads from the dashboard while the worker thread (and the
+    separate vision thread) write metadata/history rows."""
+    global _SQLITE_INITIALIZED
+    if _SQLITE_INITIALIZED:
+        return
+    try:
+        raw.execute("PRAGMA journal_mode = WAL")
+        raw.execute("PRAGMA synchronous = NORMAL")
+    except Exception:
+        # Older SQLite may reject these; safe to ignore — defaults still work.
+        pass
+    _SQLITE_INITIALIZED = True
+
+
 def get_connection() -> ManagedConnection:
     if _USE_PG:
         raw = psycopg2.connect(_DATABASE_URL)
     else:
-        raw = sqlite3.connect(_SQLITE_PATH)
+        raw = sqlite3.connect(_SQLITE_PATH, timeout=30.0)
         raw.row_factory = sqlite3.Row
         raw.execute("PRAGMA foreign_keys = ON")
+        raw.execute("PRAGMA busy_timeout = 5000")
+        _ensure_sqlite_journal(raw)
     return ManagedConnection(UnifiedConnection(raw))
 
 

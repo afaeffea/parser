@@ -914,7 +914,7 @@ def build_unified_prompt(
 
           document_code             — task code, format DD-DD-DD-DDD-DDD
           system_name               — system/subsystem name on lines before the task header
-          cas_messages              — CAS / BSTO alarm texts from "Признаки неисправности"
+          cas_messages              — array of CAS / BSTO alarm texts (see formatting rule below)
           causes                    — probable causes from "Возможные причины"
           preparatory_steps         — steps from "Подготовительные работы" / "Подготовительная информация"
           transitions               — ALL decision rows from "Поиск и устранение неисправности":
@@ -930,6 +930,22 @@ def build_unified_prompt(
         - Preserve original language (Russian / English / mixed) for all string values.
         - Capture EVERY transition row — omitting steps is worse than an incomplete result.
         - Preserve original step numbering (1., A., NOTE:, etc.) as part of the step text.
+
+        ## CAS / BSTO Formatting Rule (CRITICAL)
+        The "Признаки неисправности" table has columns: Аварийно-сигнальное сообщение,
+        Источник (BSTO), ИН (BSTO), Краткое описание неисправности.
+        One ALARM may correspond to multiple BSTO sub-rows (different ИН and description).
+
+        For each top-level alarm produce ONE element in cas_messages with this exact format:
+
+            "<ALARM_TEXT> <SOURCE_1> <INDEX_1> <DESC_1> и/или <SOURCE_2> <INDEX_2> <DESC_2> и/или ..."
+
+        Example for "COM HF 1 FAULT" with three BSTO rows (HF1 8, HF1 9, HF1 10):
+            "COM HF 1 FAULT HF1 8 Ant. Coupler Failure и/или HF1 9 Ant. Cplr Pressure Warng и/или HF1 10 Ant. Cplr Pressure Fail"
+
+        Use the literal separator " и/или " (Russian) between BSTO sub-entries. Do not
+        merge fields together with other punctuation. Keep SOURCE, INDEX and DESCRIPTION
+        in that order so the downstream splitter can decompose them deterministically.
 
         ═══════════════════════════════════════════════════════
         PART 3 — DYNAMIC TABLE EXTRACTION
@@ -1169,6 +1185,16 @@ def build_extraction_prompt(page_count: int) -> str:
         5. Capture EVERY transition row, including intermediate Yes/No branches.
         6. Preserve original step numbering (1., A., NOTE:, etc.) as part of the step text.
         7. If the same alarm appears in multiple rows, include it once per occurrence.
+
+        ## CAS / BSTO Formatting (CRITICAL)
+        For each top-level alarm with N BSTO sub-rows, produce ONE element in cas_messages
+        with this exact shape:
+            "<ALARM> <SRC_1> <IDX_1> <DESC_1> и/или <SRC_2> <IDX_2> <DESC_2> и/или ..."
+        Example:
+            "COM HF 1 FAULT HF1 8 Ant. Coupler Failure и/или HF1 9 Ant. Cplr Pressure Warng и/или HF1 10 Ant. Cplr Pressure Fail"
+        Always use the literal " и/или " separator between BSTO sub-entries. Keep the
+        order SOURCE → INDEX → DESCRIPTION inside every sub-entry. Never glue BSTO
+        descriptions to the next alarm or to the system name.
 
         Return ONLY valid JSON matching the provided schema. No markdown, no additional text.
         """

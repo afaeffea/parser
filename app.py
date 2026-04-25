@@ -738,6 +738,12 @@ def process_job(
     update_job_metadata(job_dir, **stage_fields("parsing_pdf"))
     update_document_record(job_id, status="running")
 
+    # Detect aircraft family up-front so the parser can use family-specific
+    # learned aliases / CID maps that were saved by previous LLM analyses.
+    pre_aircraft_type = detect_aircraft_type(pdf_path) if run_llm_analysis else ""
+    if pre_aircraft_type:
+        reload_patterns(pre_aircraft_type)
+
     try:
         work_items = Fim2010Parser().parse_bytes(pdf_path.read_bytes())
     except Exception as exc:
@@ -790,8 +796,9 @@ def process_job(
 
     llm_items: list[dict] = []
 
-    # Detect aircraft type once (fast scan, no API call).
-    aircraft_type = detect_aircraft_type(pdf_path) if run_llm_analysis else ""
+    # aircraft_type was detected pre-parse so learned family-specific patterns
+    # could load. Reuse that result here instead of re-scanning the PDF.
+    aircraft_type = pre_aircraft_type
 
     try:
         if work_items and not llm_extraction_needed:
@@ -864,7 +871,7 @@ def process_job(
                     analysis_task_count = len(report.get("rewrite_tasks", []))
                     blueprint = report.get("extraction_blueprint", {})
                     if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
-                        reload_patterns()
+                        reload_patterns(aircraft_type)
                         profile_updated = True
                 except Exception as exc:
                     analysis_error = str(exc)
@@ -885,7 +892,7 @@ def process_job(
                     analysis_task_count = len(report.get("rewrite_tasks", []))
                     blueprint = report.get("extraction_blueprint", {})
                     if _lp.update_from_blueprint(blueprint, family=aircraft_type, current_section_keys=set()):
-                        reload_patterns()
+                        reload_patterns(aircraft_type)
                         profile_updated = True
                     if work_items:
                         adaptive_columns, adaptive_rows_payload = build_adaptive_llm_export(
@@ -1235,8 +1242,29 @@ def resolve_requested_template_code(raw_code: Any) -> tuple[str, str]:
     return selected_code or str(templates[0]["code"]), ""
 
 
+_STORAGE_SYNCED = False
+
+
+def _sync_storage_once() -> None:
+    """Sync filesystem-only jobs into the database once after server start.
+
+    Previously sync ran on every dashboard render which:
+      - reimported OP CSV into the rules table on every page hit, silently
+        overwriting any in-DB rule edits with the stale CSV snapshot;
+      - rewrote processing_history rows, resetting processed_at;
+      - made dashboard renders write-heavy and slow.
+    """
+    global _STORAGE_SYNCED
+    if _STORAGE_SYNCED:
+        return
+    try:
+        sync_storage_from_generated()
+    finally:
+        _STORAGE_SYNCED = True
+
+
 def build_dashboard_state(selected_job_id: str | None = None) -> dict[str, Any]:
-    sync_storage_from_generated()
+    _sync_storage_once()
     jobs = collect_dashboard_jobs()
     selected_job = next((job for job in jobs if job["job_id"] == selected_job_id), None)
     if selected_job is None:

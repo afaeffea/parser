@@ -93,15 +93,48 @@ def extract_structured_symptoms(text: str) -> list[StructuredSymptom]:
     if not matches:
         return [StructuredSymptom(short=cleaned)] if cleaned else [StructuredSymptom()]
 
+    # Count explicit BSTO separators ("и/или", "или", ",", ";").
+    # If there are N separators we expect N+1 real BSTO entries. When the
+    # regex yields more matches than that, the leading matches are alarm-text
+    # false positives (uppercase words in alarm prefix that happen to precede
+    # a number) and must be folded into the alarm field, not emitted as rows.
+    separator_count = len(re.findall(r"\bи\s*/\s*или\b|\bили\b", cleaned))
+    expected_entries = separator_count + 1 if separator_count > 0 else len(matches)
+    start_index = max(0, len(matches) - expected_entries) if expected_entries else 0
+
     parts: list[StructuredSymptom] = []
-    alarm = trim_joiners(cleaned[: matches[0].start()])
-    for index, match in enumerate(matches):
-        next_start = matches[index + 1].start() if index + 1 < len(matches) else len(cleaned)
+    trimmed_matches = matches[start_index:]
+    alarm_boundary = trimmed_matches[0].start() if trimmed_matches else len(cleaned)
+    alarm = trim_joiners(cleaned[:alarm_boundary])
+
+    # If the first kept match's source is a compound like "FAULT HF1" while
+    # every later match uses a shorter source like "HF1", the leading token is
+    # alarm overflow absorbed into the regex's greedy source capture. Strip it
+    # back and extend the alarm accordingly.
+    first_source_override = None
+    if len(trimmed_matches) > 1:
+        other_sources = [m.group("source") for m in trimmed_matches[1:]]
+        if len(set(other_sources)) == 1:
+            common = other_sources[0]
+            first_source = trimmed_matches[0].group("source")
+            if first_source != common and first_source.endswith(" " + common):
+                extra_prefix = first_source[: -(len(common) + 1)].strip()
+                if extra_prefix:
+                    alarm = trim_joiners((alarm + " " + extra_prefix).strip())
+                    first_source_override = common
+
+    for index, match in enumerate(trimmed_matches):
+        next_start = (
+            trimmed_matches[index + 1].start()
+            if index + 1 < len(trimmed_matches)
+            else len(cleaned)
+        )
         description = trim_joiners(cleaned[match.end() : next_start])
+        source = first_source_override if (index == 0 and first_source_override) else match.group("source")
         parts.append(
             StructuredSymptom(
                 alarm=alarm if index == 0 else "",
-                source=match.group("source"),
+                source=source,
                 index=match.group("index"),
                 short=description,
             )
@@ -131,6 +164,36 @@ def normalize_symptom_for_export(text: str, normalizer) -> StructuredSymptom:
         index=normalizer(symptom.index) if symptom.index else "",
         short=normalizer(symptom.short) if symptom.short else "",
     )
+
+
+def symptoms_for_export(text: str, normalizer) -> list[StructuredSymptom]:
+    """
+    Split a raw CAS/BSTO message into per-entry StructuredSymptom records.
+
+    Each tabular BSTO entry (source + index + description) becomes its own row
+    instead of being joined with ' | ' into a single cell. The alarm prefix is
+    propagated to every entry so every row is self-contained.
+
+    Returns at least one element (may contain only raw fallback text when the
+    message has no recognisable BSTO structure).
+    """
+    parts = extract_structured_symptoms(text)
+    meaningful = [p for p in parts if p.source or p.index or p.short]
+    if not meaningful:
+        raw = prepare_symptom_text(text)
+        return [StructuredSymptom(short=normalizer(raw) if raw else "")]
+
+    alarm = next((p.alarm for p in parts if p.alarm), "")
+    normalized_alarm = normalizer(alarm) if alarm else ""
+    return [
+        StructuredSymptom(
+            alarm=normalized_alarm,
+            source=normalizer(p.source) if p.source else "",
+            index=normalizer(p.index) if p.index else "",
+            short=normalizer(p.short) if p.short else "",
+        )
+        for p in meaningful
+    ]
 
 
 def expand_exman_causes(work: WorkItem) -> list[str]:
@@ -223,29 +286,30 @@ def write_exman_csv(work_items: list[WorkItem], path: Path) -> int:
             system = normalize_for_exman(work.system_name)
             causes = expand_exman_causes(work)
             for i, cas in enumerate(work.cas_messages):
-                normalized_cas = normalize_symptom_for_export(cas, normalize_for_exman)
+                symptoms = symptoms_for_export(cas, normalize_for_exman)
                 sei      = work.sei_signals[i]    if i < len(work.sei_signals)    else ""
                 local    = work.local_signals[i]  if i < len(work.local_signals)  else ""
                 observed = work.observed_faults[i] if i < len(work.observed_faults) else ""
-                for cause in causes:
-                    writer.writerow(
-                        [
-                            normalized_cas.alarm,
-                            normalized_cas.source,
-                            normalized_cas.index,
-                            normalized_cas.short,
-                            sei,
-                            local,
-                            observed,
-                            "",
-                            "",
-                            "",
-                            system,
-                            normalize_for_exman(cause),
-                            work.document_code,
-                        ]
-                    )
-                    count += 1
+                for symptom in symptoms:
+                    for cause in causes:
+                        writer.writerow(
+                            [
+                                symptom.alarm,
+                                symptom.source,
+                                symptom.index,
+                                symptom.short,
+                                sei,
+                                local,
+                                observed,
+                                "",
+                                "",
+                                "",
+                                system,
+                                normalize_for_exman(cause),
+                                work.document_code,
+                            ]
+                        )
+                        count += 1
     return count
 
 
@@ -258,28 +322,29 @@ def write_op_csv(work_items: list[WorkItem], path: Path) -> int:
             transitions = build_transitions(work)
             system = normalize_for_op(work.system_name)
             for i, cas in enumerate(work.cas_messages):
-                normalized_cas = normalize_symptom_for_export(cas, normalize_for_op)
+                symptoms = symptoms_for_export(cas, normalize_for_op)
                 sei      = work.sei_signals[i]    if i < len(work.sei_signals)    else ""
                 local    = work.local_signals[i]  if i < len(work.local_signals)  else ""
                 observed = work.observed_faults[i] if i < len(work.observed_faults) else ""
-                for transition in transitions:
-                    writer.writerow(
-                        [
-                            normalized_cas.alarm,
-                            normalized_cas.source,
-                            normalized_cas.index,
-                            normalized_cas.short,
-                            sei,
-                            local,
-                            observed,
-                            system,
-                            work.document_code,
-                            transition.current_step,
-                            transition.result,
-                            transition.next_step,
-                        ]
-                    )
-                    count += 1
+                for symptom in symptoms:
+                    for transition in transitions:
+                        writer.writerow(
+                            [
+                                symptom.alarm,
+                                symptom.source,
+                                symptom.index,
+                                symptom.short,
+                                sei,
+                                local,
+                                observed,
+                                system,
+                                work.document_code,
+                                transition.current_step,
+                                transition.result,
+                                transition.next_step,
+                            ]
+                        )
+                        count += 1
     return count
 
 
@@ -301,29 +366,30 @@ def write_exman_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
             loc_list  = item.get("local_signals") or []
             obs_list  = item.get("observed_faults") or []
             for i, cas in enumerate(cas_list):
-                normalized_cas = normalize_symptom_for_export(cas, normalize_for_exman)
+                symptoms = symptoms_for_export(cas, normalize_for_exman)
                 sei      = sei_list[i]  if i < len(sei_list)  else ""
                 local    = loc_list[i]  if i < len(loc_list)  else ""
                 observed = obs_list[i]  if i < len(obs_list)  else ""
-                for cause in causes:
-                    writer.writerow(
-                        [
-                            normalized_cas.alarm,
-                            normalized_cas.source,
-                            normalized_cas.index,
-                            normalized_cas.short,
-                            sei,
-                            local,
-                            observed,
-                            "",
-                            "",
-                            "",
-                            system,
-                            normalize_for_exman(cause),
-                            item.get("document_code", ""),
-                        ]
-                    )
-                    count += 1
+                for symptom in symptoms:
+                    for cause in causes:
+                        writer.writerow(
+                            [
+                                symptom.alarm,
+                                symptom.source,
+                                symptom.index,
+                                symptom.short,
+                                sei,
+                                local,
+                                observed,
+                                "",
+                                "",
+                                "",
+                                system,
+                                normalize_for_exman(cause),
+                                item.get("document_code", ""),
+                            ]
+                        )
+                        count += 1
     return count
 
 
@@ -344,28 +410,29 @@ def write_op_csv_from_llm_data(llm_items: list[dict], path: Path) -> int:
             loc_list  = item.get("local_signals") or []
             obs_list  = item.get("observed_faults") or []
             for i, cas in enumerate(cas_list):
-                normalized_cas = normalize_symptom_for_export(cas, normalize_for_op)
+                symptoms = symptoms_for_export(cas, normalize_for_op)
                 sei      = sei_list[i]  if i < len(sei_list)  else ""
                 local    = loc_list[i]  if i < len(loc_list)  else ""
                 observed = obs_list[i]  if i < len(obs_list)  else ""
-                for t in transitions:
-                    writer.writerow(
-                        [
-                            normalized_cas.alarm,
-                            normalized_cas.source,
-                            normalized_cas.index,
-                            normalized_cas.short,
-                            sei,
-                            local,
-                            observed,
-                            system,
-                            item.get("document_code", ""),
-                            t.get("current_step", ""),
-                            t.get("result", ""),
-                            t.get("next_step", ""),
-                        ]
-                    )
-                    count += 1
+                for symptom in symptoms:
+                    for t in transitions:
+                        writer.writerow(
+                            [
+                                symptom.alarm,
+                                symptom.source,
+                                symptom.index,
+                                symptom.short,
+                                sei,
+                                local,
+                                observed,
+                                system,
+                                item.get("document_code", ""),
+                                t.get("current_step", ""),
+                                t.get("result", ""),
+                                t.get("next_step", ""),
+                            ]
+                        )
+                        count += 1
     return count
 
 
