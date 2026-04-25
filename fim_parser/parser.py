@@ -882,13 +882,16 @@ def normalize_cas_message(text: str) -> str:
 def normalize_for_exman(text: str) -> str:
     text = normalize_for_op(text).replace("∆", "")
     text = re.sub(r"[\"'`]", "", text)
-    return re.sub(r"\s+", "_", text)
+    text = text.replace("_", " ")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def normalize_for_op(text: str) -> str:
     text = cleanup_text(text)
     text = text.replace("Caution", "CAUTION").replace("Warning", "WARNING").replace("Advisory", "ADVISORY")
-    return re.sub(r"\(\s*(CAUTION|WARNING|ADVISORY)\s*\)", r"(\1)", text)
+    text = re.sub(r"\(\s*(CAUTION|WARNING|ADVISORY)\s*\)", r"(\1)", text)
+    text = text.replace("_", " ")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def strip_marker(text: str) -> str:
