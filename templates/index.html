@@ -425,6 +425,14 @@
               <a id="history-result-export" class="button button--green button--small is-hidden" href="#" hidden>⬇ Архив</a>
             </div>
           </div>
+          <div id="hist-summary-card" class="is-hidden" hidden style="margin:1rem 0;padding:1rem 1.25rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-soft)">
+            <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem">
+              <span style="font-size:1.1rem">✓</span>
+              <strong>Документ обработан</strong>
+              <span id="hist-summary-filename" style="color:var(--text-secondary,#6b7280);font-size:.875rem"></span>
+            </div>
+            <div id="hist-summary-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.5rem"></div>
+          </div>
           <div id="history-sheet-editor">
             <div class="sheet-tabs">
               <button class="sheet-tab is-active" data-hist-tab="op">OP — Операции</button>
@@ -1473,6 +1481,31 @@
             }).then(r => r.json());
             titleEl.textContent = meta.uploaded_filename || jobId;
             metaEl.textContent = `${meta.op_rows || 0} правил`;
+
+            // Populate processing summary card
+            const summaryCard = document.getElementById("hist-summary-card");
+            const summaryGrid = document.getElementById("hist-summary-grid");
+            const summaryFilename = document.getElementById("hist-summary-filename");
+            const summary = meta.processing_summary;
+            if (summaryCard && summaryGrid && summary && Array.isArray(summary.lines) && summary.lines.length) {
+              summaryFilename.textContent = meta.uploaded_filename ? `— ${meta.uploaded_filename}` : "";
+              summaryGrid.innerHTML = summary.lines.map(item => {
+                const tone = item.tone || "info";
+                const label = (item.label || "").replace(/[<>&]/g, "");
+                const value = (item.value || "").replace(/[<>&]/g, "");
+                return (
+                  `<div style="display:flex;justify-content:space-between;align-items:center;padding:.4rem .6rem;background:var(--surface,#fff);border:1px solid var(--line);border-radius:6px">` +
+                  `<span style="color:var(--text-secondary,#6b7280);font-size:.85rem">${label}</span>` +
+                  `<span class="badge badge--${tone}" style="margin-left:.5rem">${value}</span>` +
+                  `</div>`
+                );
+              }).join("");
+              summaryCard.hidden = false;
+              summaryCard.classList.remove("is-hidden");
+            } else if (summaryCard) {
+              summaryCard.hidden = true;
+              summaryCard.classList.add("is-hidden");
+            }
 
             // Export archive
             const zipFile = (meta.files || []).find(f => f.endsWith(".zip"));
