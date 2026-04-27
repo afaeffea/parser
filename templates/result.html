@@ -111,6 +111,24 @@
         </div>
         {% endif %}
 
+        {% if metadata.get('processing_summary') and metadata.get('processing_summary').get('lines') %}
+        <div class="summary-card" style="margin:1rem 0;padding:1rem 1.25rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-soft)">
+          <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem">
+            <span style="font-size:1.1rem">✓</span>
+            <strong>Документ обработан</strong>
+            <span style="color:var(--text-secondary,#6b7280);font-size:.875rem">— {{ metadata.get('uploaded_filename', '') }}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.5rem">
+            {% for item in metadata.get('processing_summary').get('lines') %}
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:.4rem .6rem;background:var(--surface,#fff);border:1px solid var(--line);border-radius:6px">
+              <span style="color:var(--text-secondary,#6b7280);font-size:.85rem">{{ item.label }}</span>
+              <span class="badge badge--{{ item.tone }}" style="margin-left:.5rem">{{ item.value }}</span>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
         {% if metadata.get('analysis_error') %}
         <div class="warning-banner warning-banner--danger">
           LLM-анализ завершился с ошибкой: {{ metadata.get('analysis_error') }}
