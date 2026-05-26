@@ -156,11 +156,17 @@ textarea {
   margin-bottom: 1.25rem;
 }
 
+.view-head > div,
+.section-subhead > div {
+  min-width: 0;
+}
+
 .view-head h1,
 .section-subhead h2 {
   margin: 0;
   font-size: clamp(2rem, 2vw, 2.35rem);
   line-height: 1.08;
+  overflow-wrap: anywhere;
 }
 
 .view-head p,
@@ -168,6 +174,7 @@ textarea {
   margin: 0.35rem 0 0;
   color: var(--muted);
   font-size: 1rem;
+  overflow-wrap: anywhere;
 }
 
 .section-subhead h2 {
@@ -199,6 +206,8 @@ textarea {
   font-weight: 700;
   cursor: pointer;
   transition: transform 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
+  text-align: center;
+  white-space: normal;
 }
 
 .button:hover,
@@ -478,6 +487,7 @@ textarea {
 
 .form-card {
   padding: 1.4rem 1.3rem;
+  min-width: 0;
 }
 
 .field-label {
@@ -508,6 +518,18 @@ textarea {
   justify-content: space-between;
   text-align: left;
   cursor: pointer;
+  min-width: 0;
+  gap: 0.75rem;
+}
+
+.picker-display span,
+.download-card__name,
+.file-cell span:last-child,
+.sheet-toolbar__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .picker-display::after {
@@ -688,6 +710,7 @@ textarea {
 
 .download-card__name {
   font-weight: 700;
+  max-width: 100%;
 }
 
 .download-card__action {
@@ -1297,6 +1320,7 @@ textarea {
 /* ── Profile select ──────────────────────────────────────────────────────── */
 .field-select {
   width: 100%;
+  min-width: 0;
   padding: 0.55rem 0.85rem;
   border: 1.5px solid var(--line-strong);
   border-radius: 10px;
@@ -1305,6 +1329,7 @@ textarea {
   font-size: 0.9rem;
   cursor: pointer;
   appearance: auto;
+  text-overflow: ellipsis;
 }
 .field-select:focus {
   outline: none;
@@ -1427,6 +1452,46 @@ textarea {
 .badge--purple {
   background: #ede9fe;
   color: #7c3aed;
+}
+
+.summary-card {
+  min-width: 0;
+}
+
+.summary-card > div:first-child {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.summary-card > div:first-child > span:last-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-card > div:last-child {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)) !important;
+}
+
+.summary-card > div:last-child > div {
+  min-width: 0;
+  gap: 0.5rem;
+}
+
+.summary-card > div:last-child > div > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.summary-card .badge {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.2;
 }
 
 /* ── Confidence bar ─────────────────────────────────────────────────────── */

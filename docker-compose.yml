@@ -1,0 +1,12 @@
+services:
+  aviabz:
+    build: .
+    container_name: aviabz-parser
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./generated:/app/generated

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -148,8 +149,7 @@ _SQLITE_INITIALIZED = False
 
 def _ensure_sqlite_journal(raw: Any) -> None:
     """Apply WAL + busy_timeout pragmas exactly once per process to allow
-    concurrent reads from the dashboard while the worker thread (and the
-    separate vision thread) write metadata/history rows."""
+    dashboard reads while the worker thread writes metadata/history rows."""
     global _SQLITE_INITIALIZED
     if _SQLITE_INITIALIZED:
         return
@@ -202,6 +202,11 @@ CREATE TABLE IF NOT EXISTS templates (
     name TEXT NOT NULL,
     type TEXT NOT NULL,
     description TEXT DEFAULT '',
+    parser_profile_json TEXT NOT NULL DEFAULT '',
+    source_job_id TEXT DEFAULT '',
+    source_filename TEXT DEFAULT '',
+    aircraft_family TEXT DEFAULT '',
+    profile_version INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -281,6 +286,11 @@ CREATE TABLE IF NOT EXISTS templates (
     name TEXT NOT NULL,
     type TEXT NOT NULL,
     description TEXT DEFAULT '',
+    parser_profile_json TEXT NOT NULL DEFAULT '',
+    source_job_id TEXT DEFAULT '',
+    source_filename TEXT DEFAULT '',
+    aircraft_family TEXT DEFAULT '',
+    profile_version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -339,6 +349,7 @@ def init_storage() -> None:
     with get_connection() as connection:
         connection.executescript(_DDL_PG if _USE_PG else _DDL_SQLITE)
         ensure_rules_schema(connection)
+        ensure_templates_schema(connection)
         ensure_default_templates(connection)
 
 
@@ -377,16 +388,31 @@ def ensure_default_templates(connection: UnifiedConnection) -> None:
         )
 
 
-def ensure_rules_schema(connection: UnifiedConnection) -> None:
+def table_column_names(connection: UnifiedConnection, table_name: str) -> set[str]:
     if _USE_PG:
         rows = connection.execute(
-            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'rules'"
+            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = ?",
+            (table_name,),
         ).fetchall()
-        existing_columns = {row["name"] for row in rows}
-    else:
-        rows = connection.execute("PRAGMA table_info(rules)").fetchall()
-        existing_columns = {row["name"] for row in rows}
+        return {str(row["name"]) for row in rows}
 
+    rows = connection.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {str(row["name"]) for row in rows}
+
+
+def ensure_table_columns(
+    connection: UnifiedConnection,
+    table_name: str,
+    required_columns: dict[str, str],
+) -> None:
+    existing_columns = table_column_names(connection, table_name)
+    for column_name, column_type in required_columns.items():
+        if column_name in existing_columns:
+            continue
+        connection.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+
+
+def ensure_rules_schema(connection: UnifiedConnection) -> None:
     required_columns = {
         "alarm_text": "TEXT NOT NULL DEFAULT ''",
         "bsto_source": "TEXT NOT NULL DEFAULT ''",
@@ -397,10 +423,18 @@ def ensure_rules_schema(connection: UnifiedConnection) -> None:
         "work_name": "TEXT NOT NULL DEFAULT ''",
         "sort_order": "INTEGER NOT NULL DEFAULT 0",
     }
-    for column_name, column_type in required_columns.items():
-        if column_name in existing_columns:
-            continue
-        connection.execute(f"ALTER TABLE rules ADD COLUMN {column_name} {column_type}")
+    ensure_table_columns(connection, "rules", required_columns)
+
+
+def ensure_templates_schema(connection: UnifiedConnection) -> None:
+    required_columns = {
+        "parser_profile_json": "TEXT NOT NULL DEFAULT ''",
+        "source_job_id": "TEXT DEFAULT ''",
+        "source_filename": "TEXT DEFAULT ''",
+        "aircraft_family": "TEXT DEFAULT ''",
+        "profile_version": "INTEGER NOT NULL DEFAULT 0",
+    }
+    ensure_table_columns(connection, "templates", required_columns)
 
 
 def create_document_record(
@@ -476,6 +510,11 @@ def fetch_templates(
             t.name,
             t.type,
             t.description,
+            t.parser_profile_json,
+            t.source_job_id,
+            t.source_filename,
+            t.aircraft_family,
+            t.profile_version,
             t.created_at
         FROM templates t
     """
@@ -546,9 +585,19 @@ def create_template(
     description: str = "",
     code: str | None = None,
     field_names: list[str] | None = None,
+    parser_profile: dict[str, Any] | None = None,
+    source_job_id: str = "",
+    source_filename: str = "",
+    aircraft_family: str = "",
+    profile_version: int = 0,
 ) -> str:
     import time as _time
     template_code = code or f"saved_{int(_time.time())}"
+    parser_profile_json = (
+        json.dumps(parser_profile, ensure_ascii=False)
+        if isinstance(parser_profile, dict) and parser_profile
+        else ""
+    )
     with get_connection() as connection:
         existing = connection.execute(
             "SELECT id FROM templates WHERE code = ?", (template_code,)
@@ -556,8 +605,24 @@ def create_template(
         if existing is not None:
             return template_code
         connection.execute(
-            "INSERT INTO templates(code, name, type, description) VALUES (?, ?, ?, ?)",
-            (template_code, name, type, description),
+            """
+            INSERT INTO templates(
+                code, name, type, description, parser_profile_json,
+                source_job_id, source_filename, aircraft_family, profile_version
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                template_code,
+                name,
+                type,
+                description,
+                parser_profile_json,
+                source_job_id,
+                source_filename,
+                aircraft_family,
+                int(profile_version or 0),
+            ),
         )
         if field_names:
             template_id = connection.execute(

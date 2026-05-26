@@ -76,6 +76,7 @@
         <a class="topbar__link" href="{{ url_for('index') }}#documents">Документы</a>
         <a class="topbar__link" href="{{ url_for('index') }}#templates">Шаблоны</a>
         <a class="topbar__link" href="{{ url_for('index') }}#extraction">Извлечение</a>
+        <a class="topbar__link" href="{{ url_for('index') }}#knowledge">База знаний</a>
         <a class="topbar__link" href="{{ url_for('index') }}#history">История</a>
       </nav>
 
@@ -179,7 +180,7 @@
             <button class="button button--ghost button--small" id="sheet-del-col" style="color:var(--red)">− Столбец</button>
             <button class="button button--dark button--small" id="sheet-save">💾 Сохранить</button>
             <button class="button button--ghost button--small" id="sheet-download">⬇ Скачать</button>
-            {% if metadata.get('llm_analysis_enabled') %}
+            {% if metadata.get('llm_analysis_enabled') and not metadata.get('analysis_error') %}
             <button class="button button--ghost button--small" id="sheet-save-tpl" style="color:var(--purple,#7c3aed)">★ Шаблон</button>
             {% endif %}
             <button class="button button--ghost button--small" id="sheet-fullscreen" title="Полноэкранный режим">⛶</button>
@@ -251,7 +252,7 @@
       <div class="modal-box">
         <h2 style="margin:0 0 .75rem">Сохранить шаблон</h2>
         <p style="margin:0 0 1rem;color:var(--text-secondary,#6b7280);font-size:.875rem">
-          Адаптированный профиль будет доступен в выпадающем списке при следующей загрузке документа.
+          Локальный профиль будет доступен в выпадающем списке и сможет работать без ChatGPT API.
         </p>
         <label class="field-label" for="tpl-name-input">Название шаблона</label>
         <input id="tpl-name-input" class="field-input" type="text" placeholder="Например: Superjet 100 / Глава 29" style="width:100%;margin-bottom:1rem" />

@@ -46,6 +46,7 @@
         <button type="button" class="topbar__link is-active" data-nav-target="documents">Документы</button>
         <button type="button" class="topbar__link" data-nav-target="templates">Шаблоны</button>
         <button type="button" class="topbar__link" data-nav-target="extraction">Извлечение</button>
+        <button type="button" class="topbar__link" data-nav-target="knowledge">База знаний</button>
         <button type="button" class="topbar__link" data-nav-target="history">История</button>
         <button type="button" class="topbar__link" data-nav-target="settings">Настройки</button>
       </nav>
@@ -87,6 +88,7 @@
                 <td>{{ item.date_label }}</td>
                 <td>
                   <span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span>
+                  {% if item.analysis_error %}<span class="badge badge--danger" title="{{ item.analysis_error }}">LLM ошибка</span>{% endif %}
                   {% if item.profile_updated %}<span class="badge badge--purple" title="LLM обновил профиль FIM 2022">⚡ обновлён</span>{% endif %}
                 </td>
                 <td>{{ item.rules }}</td>
@@ -154,16 +156,19 @@
             <div class="template-card__head">
               <div style="display:flex;align-items:flex-start;gap:0.75rem">
                 <span class="template-card__icon">
-                  {%- if template.code == 'autoadapt' -%}⚡{%- else -%}⚙{%- endif -%}
+                  {%- if template.is_local_profile -%}▣{%- else -%}⚙{%- endif -%}
                 </span>
                 <div>
                   <h2 data-template-title>{{ template.title }}</h2>
-                  <p data-template-kind>{{ template.kind }}</p>
+                  <p data-template-kind>{{ template.kind }}{% if template.is_local_profile %} · без ChatGPT{% endif %}</p>
                 </div>
               </div>
               <span class="pill" data-template-fields>{{ template.fields }}</span>
             </div>
             <p class="template-card__desc" data-template-description>{{ template.description }}</p>
+            {% if template.is_local_profile %}
+            <p style="margin:.5rem 0 0"><span class="badge badge--info">Локальный профиль</span></p>
+            {% endif %}
             <div class="template-card__actions">
               <button type="button" class="ghost-button" data-template-edit="{{ template.code }}">Редактировать</button>
               <button type="button" class="ghost-button ghost-button--danger" data-template-delete="{{ template.code }}">Удалить</button>
@@ -220,24 +225,16 @@
                 {% for template in dashboard.templates %}
                 <option value="{{ template.code }}"
                   data-llm="0"
+                  data-local-profile="{{ 1 if template.is_local_profile else 0 }}"
                   {% if template.code == 'fim2022' %}selected{% endif %}>
-                  {{ template.title }}
+                  {{ template.title }}{% if template.is_local_profile %} — локальный профиль{% endif %}
                 </option>
                 {% endfor %}
-                <option value="__llm__" data-llm="1">LLM LLM-адаптация</option>
-                <option value="__vision__" data-vision="1">Vision-режим (LLM-зрение)</option>
+                <option value="__llm__" data-llm="1">LLM-адаптация</option>
               </select>
               <p class="llm-toggle__desc" id="profile-hint" style="margin-top:.5rem">
                 Стандартный алгоритм FIM 2022 без LLM.
               </p>
-            </div>
-          </div>
-
-          <!-- Vision mode options (visible only when vision profile selected) -->
-          <div class="extract-grid is-hidden" id="vision-ref-panel" hidden>
-            <div class="form-card">
-              <label class="field-label" for="aircraft_type_vision">Тип ВС (необязательно)</label>
-              <input id="aircraft_type_vision" name="aircraft_type" type="text" class="field-input" placeholder="Например: RRJ-95" />
             </div>
           </div>
 
@@ -247,7 +244,6 @@
               <span class="hint-chip">Стандарт FIM 2022</span>
               <span class="hint-chip">Авто-детекция главы</span>
               <span class="hint-chip hint-chip--llm is-hidden" id="llm-chip" hidden>LLM + reasoning</span>
-              <span class="hint-chip hint-chip--llm is-hidden" id="vision-chip" hidden>Vision · LLM-зрение</span>
             </div>
           </div>
 
@@ -386,7 +382,10 @@
                 <td>{{ item.date_label }}</td>
                 <td>{{ item.filename }}</td>
                 <td>{{ item.template_label }}</td>
-                <td><span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span></td>
+                <td>
+                  <span class="badge badge--{{ item.status_tone }}">{{ item.status_label }}</span>
+                  {% if item.analysis_error %}<span class="badge badge--danger" title="{{ item.analysis_error }}">LLM ошибка</span>{% endif %}
+                </td>
                 <td>{{ item.rules }}</td>
                 <td>
                   {% if item.export_url %}
@@ -433,6 +432,7 @@
             </div>
             <div id="hist-summary-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.5rem"></div>
           </div>
+          <div id="hist-analysis-error" class="warning-banner warning-banner--danger is-hidden" hidden></div>
           <div id="history-sheet-editor">
             <div class="sheet-tabs">
               <button class="sheet-tab is-active" data-hist-tab="op">OP — Операции</button>
@@ -493,14 +493,9 @@
               <input type="text" id="s-model" class="field-input" placeholder="gpt-5.4">
             </div>
             <div class="settings-actions">
-              <button type="button" class="button button--ghost button--small" id="s-test-api">⚡ Проверить соединение</button>
               <button type="button" class="button button--dark button--small" id="s-save-api">💾 Сохранить</button>
             </div>
             <p class="settings-status is-hidden" id="s-api-status" hidden></p>
-            <div class="settings-models is-hidden" id="s-models-list" hidden>
-              <span class="settings-hint">GPT-модели на аккаунте:</span>
-              <div class="settings-models__chips" id="s-models-chips"></div>
-            </div>
           </div>
 
           <!-- Прокси -->
@@ -521,7 +516,6 @@
               <p class="settings-hint">Пример: <code>1.2.3.4:8080</code> или <code>1.2.3.4:8080:user:pass</code></p>
             </div>
             <div class="settings-actions">
-              <button type="button" class="button button--ghost button--small" id="s-test-proxy">⚡ Проверить прокси</button>
               <button type="button" class="button button--dark button--small" id="s-save-proxy">💾 Сохранить</button>
             </div>
             <p class="settings-status is-hidden" id="s-proxy-status" hidden></p>
@@ -652,7 +646,6 @@
         const hiddenLlmFlag   = document.getElementById("hidden-llm-flag");
         const profileHint     = document.getElementById("profile-hint");
         const llmChip         = document.getElementById("llm-chip");
-        const visionPanel     = document.getElementById("vision-ref-panel");
 
         if (!form || !submitButton || !window.fetch || !fileInput) {
           return;
@@ -673,22 +666,17 @@
         function syncProfileSelect() {
           if (!profileSelect) return;
           const val      = profileSelect.value;
-          const isLlm    = val === "__llm__" || profileSelect.selectedOptions[0]?.dataset.llm === "1";
-          const isVision = val === "__vision__" || profileSelect.selectedOptions[0]?.dataset.vision === "1";
+          const selected = profileSelect.selectedOptions[0];
+          const isLlm    = val === "__llm__" || selected?.dataset.llm === "1";
+          const isLocalProfile = selected?.dataset.localProfile === "1";
           if (hiddenLlmFlag) hiddenLlmFlag.value = isLlm ? "on" : "";
-          if (hiddenTplCode) hiddenTplCode.value  = (val === "__llm__") ? "fim2022" : (val === "__vision__" ? "vision" : val);
+          if (hiddenTplCode) hiddenTplCode.value  = (val === "__llm__") ? "fim2022" : val;
           if (llmChip)  { llmChip.hidden = !isLlm; llmChip.classList.toggle("is-hidden", !isLlm); }
-          const visionChip = document.getElementById("vision-chip");
-          if (visionChip) { visionChip.hidden = !isVision; visionChip.classList.toggle("is-hidden", !isVision); }
-          if (visionPanel) {
-            visionPanel.hidden = !isVision;
-            visionPanel.classList.toggle("is-hidden", !isVision);
-          }
           if (profileHint) {
-            if (isVision)
-              profileHint.textContent = "LLM изучит страницы PDF своим зрением, самостоятельно определит структуру и именует столбцы.";
-            else if (isLlm)
+            if (isLlm)
               profileHint.textContent = "LLM проверит документ на расхождения с FIM 2022 и автоматически обновит профиль.";
+            else if (isLocalProfile)
+              profileHint.textContent = "Локальный шаблон без ChatGPT API. Если PDF отличается, задача завершится ошибкой без вызова LLM.";
             else
               profileHint.textContent = "Стандартный алгоритм FIM 2022 без LLM.";
           }
@@ -837,7 +825,11 @@
             if (payload.status === "completed") {
               stopPolling();
               paintProgress(100, payload.stage_label || "Результаты готовы", payload.progress_step ?? 4);
-              window.showToast?.("Документ обработан", "success", 3000);
+              if (payload.analysis_error) {
+                window.showToast?.("CSV готов, но LLM-анализ завершился с ошибкой", "error", 7000);
+              } else {
+                window.showToast?.("Документ обработан", "success", 3000);
+              }
               window.setTimeout(() => {
                 window.location.assign(`/?result=${payload.job_id}#history`);
               }, 400);
@@ -935,13 +927,9 @@
             return;
           }
 
-          const isVision = profileSelect?.value === "__vision__";
-
           openProgressPanel();
 
-          const actionUrl = isVision
-            ? "{{ url_for('vision_parse') }}"
-            : form.getAttribute("action");
+          const actionUrl = form.getAttribute("action");
 
           try {
             const response = await fetch(actionUrl, {
@@ -961,8 +949,8 @@
             paintProgress(6, "PDF сохранен на сервере", 0);
             pollJob(payload.status_url, payload.redirect_url);
 
-            // Start LLM/Vision chat stream
-            if ((hiddenLlmFlag && hiddenLlmFlag.value === "on") || isVision) {
+            // Start LLM chat stream
+            if (hiddenLlmFlag && hiddenLlmFlag.value === "on") {
               startLlmChat(payload.job_id);
             }
           } catch (error) {
@@ -1460,6 +1448,7 @@
         window.openHistoryResult = async function(jobId) {
           histJobId = jobId;
           histType = "op"; histSelected = -1;
+          window.history.replaceState(null, "", `?result=${encodeURIComponent(jobId)}#history`);
 
           // Highlight selected row
           document.querySelectorAll(".history-row").forEach(r => r.classList.remove("is-selected"));
@@ -1486,6 +1475,7 @@
             const summaryCard = document.getElementById("hist-summary-card");
             const summaryGrid = document.getElementById("hist-summary-grid");
             const summaryFilename = document.getElementById("hist-summary-filename");
+            const analysisError = document.getElementById("hist-analysis-error");
             const summary = meta.processing_summary;
             if (summaryCard && summaryGrid && summary && Array.isArray(summary.lines) && summary.lines.length) {
               summaryFilename.textContent = meta.uploaded_filename ? `— ${meta.uploaded_filename}` : "";
@@ -1505,6 +1495,19 @@
             } else if (summaryCard) {
               summaryCard.hidden = true;
               summaryCard.classList.add("is-hidden");
+            }
+
+            if (analysisError) {
+              const msg = (meta.analysis_error || "").trim();
+              if (msg) {
+                analysisError.textContent = `LLM-анализ завершился с ошибкой: ${msg}`;
+                analysisError.hidden = false;
+                analysisError.classList.remove("is-hidden");
+              } else {
+                analysisError.textContent = "";
+                analysisError.hidden = true;
+                analysisError.classList.add("is-hidden");
+              }
             }
 
             // Export archive
@@ -1651,53 +1654,6 @@
             const d = await r.json();
             showStatus('s-proxy-status', d.ok, d.ok ? '✓ Сохранено' : `✗ ${d.error}`);
           } catch(e) { showStatus('s-proxy-status', false, `✗ ${e.message}`); }
-        });
-
-        // Test connection (also tests proxy)
-        byId('s-test-api')?.addEventListener('click', async () => {
-          const btn = byId('s-test-api');
-          btn.disabled = true; btn.textContent = '…';
-          // Temporarily save if key is filled
-          const key = byId('s-api-key')?.value.trim();
-          if (key && !key.includes('…')) {
-            await fetch('/api/settings', {
-              method: 'POST', headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({ api_key: key })
-            });
-          }
-          try {
-            const r = await fetch('/api/openai/test', { method: 'POST' });
-            const d = await r.json();
-            showStatus('s-api-status', d.ok, d.ok ? `✓ ${d.message}` : `✗ ${d.error}`);
-            const mList = byId('s-models-list');
-            const mChips = byId('s-models-chips');
-            if (d.ok && d.models?.length && mList && mChips) {
-              mChips.innerHTML = d.models.map(m =>
-                `<span class="model-chip">${m}</span>`).join('');
-              mList.hidden = false; mList.classList.remove('is-hidden');
-            }
-          } catch(e) { showStatus('s-api-status', false, `✗ ${e.message}`); }
-          btn.disabled = false; btn.textContent = '⚡ Проверить соединение';
-        });
-
-        // Test proxy (reuse API test which goes through proxy)
-        byId('s-test-proxy')?.addEventListener('click', async () => {
-          const btn = byId('s-test-proxy');
-          btn.disabled = true; btn.textContent = '…';
-          const proxy = buildProxyValue();
-          if (proxy !== undefined) {
-            await fetch('/api/settings', {
-              method: 'POST', headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({ proxy })
-            });
-          }
-          try {
-            const r = await fetch('/api/openai/test', { method: 'POST' });
-            const d = await r.json();
-            showStatus('s-proxy-status', d.ok,
-              d.ok ? '✓ Прокси работает, соединение успешно' : `✗ ${d.error}`);
-          } catch(e) { showStatus('s-proxy-status', false, `✗ ${e.message}`); }
-          btn.disabled = false; btn.textContent = '⚡ Проверить прокси';
         });
 
         // Load usage

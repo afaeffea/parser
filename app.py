@@ -10,7 +10,7 @@ import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
@@ -31,6 +31,26 @@ from fim_parser.csv_export import (
     write_op_csv_from_llm_data,
 )
 from fim_parser.env_loader import load_project_env
+from fim_parser.job_io import (
+    build_sort_timestamp,
+    first_matching,
+    format_job_timestamp,
+    format_timestamp_label,
+    iso_timestamp,
+    list_job_files,
+    load_job_metadata,
+    parse_sort_timestamp,
+    sanitize_uploaded_filename,
+    save_job_metadata,
+    try_count_pdf_pages,
+    update_job_metadata,
+)
+from fim_parser.job_status import (
+    LOCAL_TEMPLATE_MISMATCH_MESSAGE,
+    NOT_FOUND_WORKS_MESSAGE,
+    build_processing_summary,
+    stage_fields,
+)
 from fim_parser.llm_analysis import (
     ANALYSIS_REPORT_JSON,
     ANALYSIS_REPORT_MD,
@@ -41,9 +61,12 @@ from fim_parser.llm_analysis import (
     detect_aircraft_type,
     write_analysis_artifacts,
 )
+from fim_parser.local_template_context import load_local_template_context
 from fim_parser import learned_patterns as _lp
 from fim_parser.parser import reload_patterns
-from fim_parser.vision_extraction import VisionReferenceExtractor, write_vision_csv
+from fim_parser.template_profiles import (
+    load_job_extraction_blueprint as load_blueprint_from_report,
+)
 from fim_parser.storage import (
     count_templates as count_persisted_templates,
     create_document_record,
@@ -75,28 +98,7 @@ init_storage()
 BASE_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = BASE_DIR / "generated"
 GENERATED_DIR.mkdir(exist_ok=True)
-JOB_META_NAME = "job_meta.json"
-NOT_FOUND_WORKS_MESSAGE = "Не удалось найти в PDF работы РУН/РПУН."
 ROLE_LABEL = "Специалист ИДСТУ СО РАН"
-
-JOB_STAGES: dict[str, dict[str, Any]] = {
-    "queued": {"label": "Задача создана", "progress": 2, "step": 0},
-    "pdf_saved": {"label": "PDF сохранен на сервере", "progress": 8, "step": 0},
-    "parsing_pdf": {"label": "Локальный парсер разбирает структуру документа", "progress": 24, "step": 1},
-    "writing_csv": {"label": "Формируем CSV-файлы", "progress": 48, "step": 2},
-    "llm_extracting_excerpt": {"label": "Вырезаем первые 30 страниц для анализа", "progress": 62, "step": 3},
-    "llm_uploading_excerpt": {"label": "Загружаем PDF-фрагмент в OpenAI", "progress": 70, "step": 3},
-    "llm_requesting_analysis": {"label": "Запускаем LLM reasoning-анализ", "progress": 80, "step": 3},
-    "llm_waiting_for_result": {"label": "Ожидаем завершение LLM-анализа", "progress": 88, "step": 3},
-    "archiving": {"label": "Собираем итоговый архив", "progress": 95, "step": 4},
-    "completed": {"label": "Результаты готовы", "progress": 100, "step": 4},
-    "failed": {"label": "Обработка завершилась с ошибкой", "progress": 100, "step": 4},
-    # Vision-режим
-    "vision_converting_images": {"label": "Конвертируем страницы PDF в изображения", "progress": 20, "step": 1},
-    "vision_uploading": {"label": "Отправляем изображения в ChatGPT Vision", "progress": 45, "step": 2},
-    "vision_waiting": {"label": "Ожидаем ответ от ChatGPT Vision", "progress": 70, "step": 3},
-    "vision_writing": {"label": "Сохраняем результат в CSV", "progress": 90, "step": 4},
-}
 
 app = Flask(__name__)
 parser = Fim2010Parser()
@@ -120,7 +122,7 @@ def index():
     return render_template(
         "index.html",
         error="",
-        dashboard=build_dashboard_state(),
+        dashboard=build_dashboard_state(selected_job_id=request.args.get("result")),
         role_label=ROLE_LABEL,
     )
 
@@ -243,149 +245,6 @@ def parse_pdf():
         )
 
     return redirect(result_url)
-
-
-# ── Vision-режим ─────────────────────────────────────────────────────────────
-
-@app.post("/vision-parse")
-def vision_parse():
-    new_pdf = request.files.get("pdf_file")
-
-    if not new_pdf or not new_pdf.filename:
-        error = "Выберите PDF-документ для извлечения."
-        if wants_json_response():
-            return jsonify({"error": error}), 400
-        return render_template("index.html", error=error,
-                               dashboard=build_dashboard_state(), role_label=ROLE_LABEL), 400
-
-    job_id = uuid.uuid4().hex[:10]
-    job_dir = GENERATED_DIR / job_id
-    job_dir.mkdir(exist_ok=True)
-
-    new_pdf_name = sanitize_uploaded_filename(new_pdf.filename)
-    new_pdf_path = job_dir / new_pdf_name
-    new_pdf_path.write_bytes(new_pdf.read())
-
-    aircraft_type = request.form.get("aircraft_type", "").strip()
-
-    metadata = {
-        "job_id": job_id,
-        "uploaded_filename": new_pdf_name,
-        "vision_mode": True,
-        "aircraft_type": aircraft_type,
-        "vision_rows": 0,
-        "vision_columns": [],
-        "error_message": "",
-        "files": [],
-        "created_at": iso_timestamp(),
-        **stage_fields("pdf_saved"),
-    }
-    save_job_metadata(job_dir, metadata)
-    create_document_record(
-        job_id=job_id,
-        filename=new_pdf_name,
-        filepath=str(new_pdf_path),
-        status="uploaded",
-        template_code="vision",
-        llm_analysis_enabled=True,
-        file_size=new_pdf_path.stat().st_size,
-        pages_count=try_count_pdf_pages(new_pdf_path),
-    )
-
-    status_url = url_for("job_status", job_id=job_id)
-    result_url = url_for("result", job_id=job_id)
-
-    _start_vision_background(job_id, job_dir, new_pdf_path, aircraft_type)
-
-    if wants_json_response():
-        return jsonify({"job_id": job_id, "status_url": status_url, "redirect_url": result_url}), 202
-    return redirect(result_url)
-
-
-def _run_vision_job(
-    job_id: str,
-    job_dir: Path,
-    new_pdf_path: Path,
-    aircraft_type: str,
-) -> None:
-    llm_q = _get_llm_queue(job_id)
-    log_path = job_dir / "llm_log.jsonl"
-
-    def _log(entry: dict) -> None:
-        llm_q.put(entry)
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-    def _progress(stage: str) -> None:
-        fields = stage_fields(stage)
-        update_job_metadata(job_dir, **fields)
-        _log({"type": "step", "text": JOB_STAGES.get(stage, {}).get("label", stage)})
-
-    try:
-        vision_model = get_setting("openai_model") or os.getenv("OPENAI_VISION_MODEL", "gpt-4o")
-        extractor = VisionReferenceExtractor(
-            model=vision_model,
-            log_callback=_log,
-        )
-
-        columns, rows = extractor.extract(
-            new_pdf_path=new_pdf_path,
-            job_dir=job_dir,
-            aircraft_type=aircraft_type,
-            progress_callback=_progress,
-            log_callback=_log,
-        )
-
-        _progress("vision_writing")
-        csv_path = job_dir / "vision_extracted.csv"
-        row_count = write_vision_csv(columns, rows, csv_path)
-
-        zip_path = job_dir / f"vision_{job_id}.zip"
-        with zipfile.ZipFile(str(zip_path), "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(str(csv_path), csv_path.name)
-
-        metadata = {
-            "job_id": job_id,
-            "uploaded_filename": new_pdf_path.name,
-            "vision_mode": True,
-            "aircraft_type": aircraft_type,
-            "vision_rows": row_count,
-            "vision_columns": columns,
-            "op_rows": row_count,
-            "error_message": "",
-            "files": list_job_files(job_dir),
-            "completed_at": iso_timestamp(),
-            **stage_fields("completed"),
-        }
-        save_job_metadata(job_dir, metadata)
-        update_document_record(job_id, status="completed", op_rows=row_count)
-        record_processing_history(
-            job_id=job_id,
-            template_code="vision",
-            rules_count=row_count,
-            status="completed",
-            csv_exported=True,
-        )
-        _close_llm_queue(job_id, "completed")
-
-    except Exception as exc:
-        fail_job(job_dir, str(exc), template_code="vision")
-        _close_llm_queue(job_id, "failed")
-
-
-def _start_vision_background(
-    job_id: str,
-    job_dir: Path,
-    new_pdf_path: Path,
-    aircraft_type: str,
-) -> None:
-    thread = threading.Thread(
-        target=_run_vision_job,
-        args=(job_id, job_dir, new_pdf_path, aircraft_type),
-        daemon=True,
-        name=f"vision-job-{job_id}",
-    )
-    thread.start()
 
 
 @app.get("/status/<job_id>")
@@ -544,11 +403,23 @@ def save_job_template(job_id: str):
     if not metadata.get("llm_analysis_enabled"):
         return jsonify({"error": "LLM-анализ не был выполнен для этого документа."}), 400
 
+    blueprint, blueprint_error = load_job_extraction_blueprint(job_dir)
+    if blueprint_error:
+        return jsonify({"error": blueprint_error}), 400
+
     aircraft_type = str(metadata.get("aircraft_type") or "")
-    description = "Сохранённый LLM-профиль"
+    filename = str(metadata.get("uploaded_filename") or "")
+    parser_profile = _lp.build_profile_from_blueprint(
+        blueprint,
+        family=aircraft_type or "default",
+        current_section_keys=set(),
+        source_job_id=job_id,
+        source_filename=filename,
+    )
+
+    description = "Локальный профиль без ChatGPT API"
     if aircraft_type:
         description += f" · ВС: {aircraft_type}"
-    filename = str(metadata.get("uploaded_filename") or "")
     if filename:
         description += f" · {filename}"
 
@@ -565,10 +436,15 @@ def save_job_template(job_id: str):
 
     code = create_persisted_template(
         name,
-        type="LLM-адаптация",
+        type="Локальный профиль",
         description=description,
-        code=f"saved_{job_id[:8]}",
+        code=f"local_{job_id[:8]}_{int(time.time())}",
         field_names=field_names,
+        parser_profile=parser_profile,
+        source_job_id=job_id,
+        source_filename=filename,
+        aircraft_family=aircraft_type,
+        profile_version=int(parser_profile.get("version") or 1),
     )
     return jsonify({"ok": True, "code": code, "name": name})
 
@@ -734,9 +610,38 @@ def process_job(
     exman_dynamic_rows = 0
     work_items = []
     profile_updated = False
+    local_template = load_local_template_context(template_code)
+    using_local_template = local_template.is_local
+    local_template_profile = local_template.profile
+    local_template_name = local_template.name
+    if using_local_template:
+        run_llm_analysis = False
+        if not local_template.is_readable:
+            return fail_job(
+                job_dir,
+                "Локальный шаблон повреждён: профиль парсера не удалось прочитать.",
+                parse_success=False,
+                works=0,
+                template_code=template_code,
+                local_template_used=True,
+                local_template_name=local_template_name,
+            )
 
     update_job_metadata(job_dir, **stage_fields("parsing_pdf"))
-    update_document_record(job_id, status="running")
+    if using_local_template:
+        update_job_metadata(
+            job_dir,
+            local_template_used=True,
+            local_template_name=local_template_name,
+            local_template_code=template_code,
+            parser_profile_version=local_template.profile_version,
+            llm_analysis_enabled=False,
+        )
+    update_document_record(
+        job_id,
+        status="running",
+        llm_analysis_enabled=int(run_llm_analysis),
+    )
 
     # Detect aircraft family up-front so the parser can use family-specific
     # learned aliases / CID maps that were saved by previous LLM analyses.
@@ -745,11 +650,26 @@ def process_job(
         reload_patterns(pre_aircraft_type)
 
     try:
-        work_items = Fim2010Parser().parse_bytes(pdf_path.read_bytes())
+        work_items = Fim2010Parser(profile=local_template_profile if using_local_template else None).parse_bytes(pdf_path.read_bytes())
     except Exception as exc:
         parse_error = str(exc)
 
     parse_confidence = compute_parse_confidence(work_items)
+    if using_local_template and (not work_items or parse_confidence < CONFIDENCE_THRESHOLD):
+        return fail_job(
+            job_dir,
+            LOCAL_TEMPLATE_MISMATCH_MESSAGE,
+            parse_error=parse_error,
+            parse_success=False,
+            works=len(work_items),
+            template_code=template_code,
+            local_template_used=True,
+            local_template_name=local_template_name,
+            local_template_code=template_code,
+            parser_profile_version=local_template.profile_version,
+            llm_analysis_enabled=False,
+            parse_confidence=round(parse_confidence, 3),
+        )
     llm_extraction_needed = run_llm_analysis and (
         not work_items or parse_confidence < CONFIDENCE_THRESHOLD
     )
@@ -786,6 +706,9 @@ def process_job(
         parse_error=parse_error,
         works=len(work_items),
         template_code=template_code,
+        local_template_used=using_local_template,
+        local_template_name=local_template_name if using_local_template else "",
+        local_template_code=template_code if using_local_template else "",
     )
     update_document_record(
         job_id,
@@ -798,7 +721,7 @@ def process_job(
 
     # aircraft_type was detected pre-parse so learned family-specific patterns
     # could load. Reuse that result here instead of re-scanning the PDF.
-    aircraft_type = pre_aircraft_type
+    aircraft_type = local_template.aircraft_family if using_local_template else pre_aircraft_type
 
     try:
         if work_items and not llm_extraction_needed:
@@ -943,6 +866,9 @@ def process_job(
             adaptive_rows=adaptive_rows,
             section_code=section_code,
             template_code=template_code,
+            local_template_used=using_local_template,
+            local_template_name=local_template_name if using_local_template else "",
+            local_template_code=template_code if using_local_template else "",
         )
 
     metadata = load_job_metadata(job_dir)
@@ -962,6 +888,7 @@ def process_job(
         parse_confidence=parse_confidence,
         analysis_task_count=analysis_task_count,
         analysis_compatibility=analysis_compatibility,
+        local_template_name=local_template_name if using_local_template else "",
     )
     metadata.update(
         {
@@ -975,6 +902,10 @@ def process_job(
             "aircraft_type": aircraft_type,
             "parse_error": parse_error,
             "llm_analysis_enabled": run_llm_analysis,
+            "local_template_used": using_local_template,
+            "local_template_name": local_template_name if using_local_template else "",
+            "local_template_code": template_code if using_local_template else "",
+            "parser_profile_version": local_template.profile_version if using_local_template else 0,
             "analysis_error": analysis_error,
             "analysis_summary": analysis_summary,
             "analysis_compatibility": analysis_compatibility,
@@ -1004,6 +935,7 @@ def process_job(
         exman_rows=exman_rows,
         op_rows=op_rows,
         parse_success=int(bool(work_items) or bool(llm_items)),
+        llm_analysis_enabled=int(run_llm_analysis),
     )
     store_generated_rules(job_id, job_dir, template_code)
     record_processing_history(
@@ -1155,83 +1087,6 @@ def build_zip_archive(
             archive.write(analysis_md, arcname=analysis_md.name)
 
 
-def build_processing_summary(
-    *,
-    works: int,
-    op_rows: int,
-    exman_rows: int,
-    adaptive_rows: int,
-    op_dynamic_rows: int,
-    exman_dynamic_rows: int,
-    llm_used: bool,
-    profile_updated: bool,
-    aircraft_type: str,
-    parse_confidence: float,
-    analysis_task_count: int,
-    analysis_compatibility: str,
-) -> dict[str, Any]:
-    """Build a human-readable summary of what changed during processing.
-
-    Returns a dict with two views:
-      - lines: ordered list of {label, value, tone} entries for UI rendering
-      - text: plain-text version for logs / API consumers
-    """
-    def line(label: str, value: str, tone: str = "info") -> dict[str, str]:
-        return {"label": label, "value": value, "tone": tone}
-
-    lines: list[dict[str, str]] = []
-
-    if aircraft_type:
-        lines.append(line("Тип ВС", aircraft_type, "muted"))
-
-    lines.append(line("Найдено работ", str(works), "success" if works else "warning"))
-
-    source = "LLM-извлечение" if llm_used else "локальный парсер"
-    lines.append(line("Источник данных", source, "info"))
-
-    if not llm_used:
-        confidence_pct = int(round(parse_confidence * 100))
-        confidence_tone = "success" if confidence_pct >= 80 else "warning" if confidence_pct >= 50 else "danger"
-        lines.append(line("Уверенность парсера", f"{confidence_pct}%", confidence_tone))
-
-    if op_rows:
-        lines.append(line("Строк OP CSV", str(op_rows), "success"))
-    if exman_rows:
-        lines.append(line("Строк EXMAN CSV", str(exman_rows), "success"))
-    if adaptive_rows:
-        lines.append(line("Строк адаптивного экспорта", str(adaptive_rows), "info"))
-    if op_dynamic_rows:
-        lines.append(line("Строк OP Dynamic", str(op_dynamic_rows), "info"))
-    if exman_dynamic_rows:
-        lines.append(line("Строк EXMAN Dynamic", str(exman_dynamic_rows), "info"))
-
-    if profile_updated:
-        lines.append(line("Профиль парсера", "обновлён LLM", "purple"))
-
-    if analysis_task_count:
-        compat_label = {
-            "compatible": "полная совместимость",
-            "partial": "частичная совместимость",
-            "needs_rewrite": "требуется адаптация",
-            "unknown": "не определена",
-        }.get(analysis_compatibility, analysis_compatibility or "—")
-        lines.append(line("LLM-замечаний", f"{analysis_task_count} ({compat_label})", "info"))
-
-    text_lines = [f"{item['label']}: {item['value']}" for item in lines]
-    return {"lines": lines, "text": " · ".join(text_lines)}
-
-
-def stage_fields(stage_key: str, *, status: str = "running") -> dict[str, Any]:
-    stage = JOB_STAGES[stage_key]
-    return {
-        "status": status,
-        "stage_key": stage_key,
-        "stage_label": stage["label"],
-        "progress": stage["progress"],
-        "progress_step": stage["step"],
-    }
-
-
 def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any]:
     metadata = load_job_metadata(job_dir)
     metadata.update(stage_fields("failed", status="failed"))
@@ -1265,49 +1120,14 @@ def fail_job(job_dir: Path, error_message: str, **updates: Any) -> dict[str, Any
     return metadata
 
 
-def list_job_files(job_dir: Path) -> list[str]:
-    if not job_dir.exists():
-        return []
-    return sorted(
-        path.name
-        for path in job_dir.iterdir()
-        if path.is_file() and path.name != JOB_META_NAME
-    )
-
-
-def load_job_metadata(job_dir: Path) -> dict[str, Any]:
-    metadata_path = job_dir / JOB_META_NAME
-    if not metadata_path.exists():
-        return {}
-    return json.loads(metadata_path.read_text(encoding="utf-8"))
-
-
-def save_job_metadata(job_dir: Path, metadata: dict[str, Any]) -> None:
-    snapshot = dict(metadata)
-    snapshot.setdefault("created_at", iso_timestamp())
-    snapshot["updated_at"] = iso_timestamp()
-    metadata_path = job_dir / JOB_META_NAME
-    temp_path = metadata_path.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp_path.replace(metadata_path)
-
-
-def update_job_metadata(job_dir: Path, **updates: Any) -> dict[str, Any]:
-    metadata = load_job_metadata(job_dir)
-    metadata.update(updates)
-    save_job_metadata(job_dir, metadata)
-    return metadata
-
-
-def sanitize_uploaded_filename(filename: str) -> str:
-    sanitized = Path(filename).name.strip()
-    return sanitized or "uploaded.pdf"
-
-
 def wants_json_response() -> bool:
     requested_with = request.headers.get("X-Requested-With", "").lower()
     accept = request.headers.get("Accept", "").lower()
     return requested_with == "fetch" or "application/json" in accept
+
+
+def load_job_extraction_blueprint(job_dir: Path) -> tuple[dict[str, Any], str]:
+    return load_blueprint_from_report(job_dir, ANALYSIS_REPORT_JSON)
 
 
 def resolve_requested_template_code(raw_code: Any) -> tuple[str, str]:
@@ -1383,6 +1203,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
         csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
         status_label, status_tone = humanize_status(str(row.get("status") or "queued"))
         meta = load_job_metadata(job_dir) if job_dir.exists() else {}
+        analysis_error = str(meta.get("analysis_error") or "").strip()
         jobs.append(
             {
                 "job_id": job_id,
@@ -1403,6 +1224,7 @@ def collect_dashboard_jobs() -> list[dict[str, Any]]:
                 else "",
                 "parse_confidence": meta.get("parse_confidence"),
                 "profile_updated": bool(meta.get("profile_updated")),
+                "analysis_error": analysis_error,
             }
         )
 
@@ -1455,12 +1277,12 @@ def preview_rules_from_csv_snapshot(job_dir: Path, limit: int | None = 6) -> lis
                             "bsto_source": row.get(OP_HEADER[1], ""),
                             "bsto_index": row.get(OP_HEADER[2], ""),
                             "fault_short_name": row.get(OP_HEADER[3], ""),
-                            "work_name": row.get(OP_HEADER[6], ""),
+                            "work_name": row.get(OP_HEADER[9], ""),
                         }
                     ),
-                    "result": row.get(OP_HEADER[7]) or "—",
-                    "action": row.get(OP_HEADER[8]) or "—",
-                    "reference": row.get(OP_HEADER[5]) or "—",
+                    "result": row.get(OP_HEADER[10]) or "—",
+                    "action": row.get(OP_HEADER[11]) or "—",
+                    "reference": row.get(OP_HEADER[8]) or "—",
                     "editable": False,
                 }
             )
@@ -1504,6 +1326,7 @@ def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
         uploaded_filename = metadata.get("uploaded_filename") or infer_uploaded_filename(files)
         status = str(metadata.get("status") or "queued")
         status_label, status_tone = humanize_status(status)
+        analysis_error = str(metadata.get("analysis_error") or "").strip()
         rules = int(metadata.get("op_rows") or metadata.get("exman_rows") or metadata.get("works") or 0)
         zip_name = first_matching(files, lambda name: name.endswith(".zip"))
         csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
@@ -1528,6 +1351,7 @@ def collect_jobs_from_filesystem() -> list[dict[str, Any]]:
                 else "",
                 "parse_confidence": metadata.get("parse_confidence"),
                 "profile_updated": bool(metadata.get("profile_updated")),
+                "analysis_error": analysis_error,
             }
         )
 
@@ -1546,6 +1370,7 @@ def build_history_rows() -> list[dict[str, Any]]:
         job_id = str(row["job_id"])
         job_dir = GENERATED_DIR / job_id
         files = list_job_files(job_dir) if job_dir.exists() else []
+        meta = load_job_metadata(job_dir) if job_dir.exists() else {}
         zip_name = first_matching(files, lambda name: name.endswith(".zip"))
         csv_name = first_matching(files, lambda name: name.startswith("op_rrj95.") and name.endswith(".csv"))
         history.append(
@@ -1568,6 +1393,7 @@ def build_history_rows() -> list[dict[str, Any]]:
                 "export_url": url_for("download", job_id=job_id, filename=zip_name or csv_name)
                 if (zip_name or csv_name)
                 else "",
+                "analysis_error": str(meta.get("analysis_error") or "").strip(),
             }
         )
     return history
@@ -1604,53 +1430,6 @@ def humanize_status(status: str) -> tuple[str, str]:
         "running": ("В работе", "info"),
         "queued": ("Ожидает", "warning"),
     }.get(status, ("Ожидает", "warning"))
-
-
-def build_sort_timestamp(metadata: dict[str, Any], job_dir: Path) -> float:
-    raw = metadata.get("completed_at") or metadata.get("updated_at") or metadata.get("created_at")
-    if raw:
-        try:
-            return datetime.fromisoformat(str(raw)).timestamp()
-        except ValueError:
-            pass
-    return job_dir.stat().st_mtime
-
-
-def format_job_timestamp(metadata: dict[str, Any], job_dir: Path) -> str:
-    return datetime.fromtimestamp(build_sort_timestamp(metadata, job_dir)).strftime("%d.%m.%Y %H:%M")
-
-
-def parse_sort_timestamp(value: str) -> float:
-    if value:
-        try:
-            return datetime.fromisoformat(value).timestamp()
-        except ValueError:
-            pass
-    return 0.0
-
-
-def format_timestamp_label(value: str) -> str:
-    if value:
-        try:
-            return datetime.fromisoformat(value).strftime("%d.%m.%Y %H:%M")
-        except ValueError:
-            pass
-    return "—"
-
-
-def try_count_pdf_pages(pdf_path: Path) -> int | None:
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        return None
-
-    try:
-        sample = pdf_path.read_bytes()
-        if not sample.startswith(b"%PDF") or b"%%EOF" not in sample[-64:]:
-            return None
-        return len(PdfReader(str(pdf_path)).pages)
-    except Exception:
-        return None
 
 
 def store_generated_rules(job_id: str, job_dir: Path, template_code: str) -> None:
@@ -1824,17 +1603,6 @@ def sync_storage_from_generated() -> None:
             )
 
 
-def first_matching(files: list[str], predicate: Callable[[str], bool]) -> str:
-    for name in files:
-        if predicate(name):
-            return name
-    return ""
-
-
-def iso_timestamp() -> str:
-    return datetime.now().isoformat(timespec="seconds")
-
-
 def build_template_cards() -> list[dict[str, Any]]:
     return [build_template_card(template) for template in list_persisted_templates()]
 
@@ -1846,15 +1614,22 @@ def build_template_card(template: dict[str, Any]) -> dict[str, Any]:
         if str(field.get("name") or "").strip()
     ]
     fields_count = int(template.get("fields_count") or len(field_names))
+    parser_profile = str(template.get("parser_profile_json") or "").strip()
+    is_local_profile = bool(parser_profile)
     return {
         "id": str(template["code"]),
         "code": str(template["code"]),
         "title": str(template["name"]),
         "kind": str(template["type"]),
-        "fields": f"{fields_count} полей",
+        "fields": "Локальный профиль" if is_local_profile else f"{fields_count} полей",
         "fields_count": fields_count,
         "description": str(template.get("description") or ""),
         "field_names": field_names,
+        "is_local_profile": is_local_profile,
+        "source_job_id": str(template.get("source_job_id") or ""),
+        "source_filename": str(template.get("source_filename") or ""),
+        "aircraft_family": str(template.get("aircraft_family") or ""),
+        "profile_version": int(template.get("profile_version") or 0),
     }
 
 
@@ -1888,33 +1663,6 @@ def api_save_settings():
     if model_val:
         set_setting("openai_model", model_val)
     return jsonify({"ok": True})
-
-
-@app.post("/api/openai/test")
-def api_test_openai():
-    try:
-        import httpx as _hx
-    except ImportError:
-        return jsonify({"ok": False, "error": "httpx не установлен"}), 500
-    api_key = get_setting("openai_api_key") or os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        return jsonify({"ok": False, "error": "API ключ не настроен"})
-    proxy = get_setting("openai_proxy") or os.getenv("OPENAI_PROXY")
-    headers = {"Authorization": f"Bearer {api_key}"}
-    try:
-        kw: dict = {"timeout": 12, "headers": headers}
-        if proxy:
-            kw["proxy"] = proxy
-        with _hx.Client(**kw) as client:
-            resp = client.get("https://api.openai.com/v1/models")
-        if resp.status_code == 200:
-            ids = sorted({m["id"] for m in resp.json().get("data", [])
-                          if "gpt" in m.get("id", "").lower()})[:8]
-            return jsonify({"ok": True, "message": "Соединение успешно", "models": ids})
-        err = resp.json().get("error", {}).get("message", f"HTTP {resp.status_code}")
-        return jsonify({"ok": False, "error": err})
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)})
 
 
 @app.post("/jobs/<job_id>/delete")
@@ -1995,3 +1743,4 @@ if __name__ == "__main__":
         port=int(os.getenv("PORT", "5000")),
         debug=os.getenv("FLASK_DEBUG") == "1",
     )
+

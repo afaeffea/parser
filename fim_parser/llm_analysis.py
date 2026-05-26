@@ -1172,7 +1172,7 @@ def build_extraction_prompt(page_count: int) -> str:
           preparatory_steps         — step texts from "Подготовительные работы" / "Подготовительная информация"
           transitions               — every row from "Поиск и устранение неисправности":
               step_type               = "Поиск и устранение неисправности" (constant string)
-              current_step            = verbatim text of the check, test, or action at this node
+              current_step            = verbatim text of the check, verification, or action at this node
               result                  = branch label ("Да", "Нет", "Неисправность устранена", numeric, etc.)
               next_step               = verbatim text of the action or next step following this result
           resolution_confirmation_steps — steps from "Подтверждение устранения неисправности"

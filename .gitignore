@@ -1,6 +1,10 @@
 __pycache__/
 *.py[cod]
+*.zip
+.venv/
+dist/
 generated/
 .env
 data/*.sqlite3
+data/*.sqlite3-*
 .docx_inspect/

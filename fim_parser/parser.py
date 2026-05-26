@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
+from typing import Any, Iterator
 
 import pdfplumber
 
@@ -19,7 +21,9 @@ FOOTER_DATE_RE = re.compile(
 COPYRIGHT_RE = re.compile(r"^Собственность .+ защищены$")
 BLANK_PAGE_RE = re.compile(r"^НЕ ЗАПОЛНЯЕТСЯ$")
 SECTION_CAPTION_RE = re.compile(r"^\d{2}\s+[—-]\s+.+$")
-WORK_HEADER_RE = re.compile(r"^(?:РАБОТА|Работа)\s+(\d{2}-\d{2}-\d{2}-\d{3}-\d{3})$")
+WORK_CODE_PATTERN = r"\d{2}-\d{2}-\d{2}-\d{3}-\d{3}"
+WORK_HEADER_RE = re.compile(r"^(?:РАБОТА|Работа)\s+(" + WORK_CODE_PATTERN + r")$")
+_WORK_HEADER_RES: list[re.Pattern] = [WORK_HEADER_RE]
 # SECTION_HEADER_RE is built dynamically from SECTION_KEYS below (see _build_section_header_re)
 TOP_MARKER_RE = re.compile(r"^(?P<marker>[А-ЯA-Z])\.\s+(?P<text>.+)$")
 NUM_MARKER_RE = re.compile(r"^\((?P<marker>\d+)\)\s+(?P<text>.+)$")
@@ -109,7 +113,7 @@ OCR_CYRILLIC_LOOKALIKE_MAP = str.maketrans(
     }
 )
 
-SECTION_KEYS = {
+DEFAULT_SECTION_KEYS = {
     "Признаки неисправности": "symptoms",
     "Возможные причины": "causes",
     "Подготовительная информация": "references",
@@ -121,13 +125,15 @@ SECTION_KEYS = {
     "Заключительные работы": "closing",
     "Дополнительная информация": "notes",
 }
+SECTION_KEYS = dict(DEFAULT_SECTION_KEYS)
 # Merge in learned section aliases (e.g. discovered via LLM blueprint analysis)
 SECTION_KEYS.update(_lp.get_section_aliases())
 
 
-def _build_section_header_re() -> re.Pattern:
+def _build_section_header_re(section_keys: dict[str, str] | None = None) -> re.Pattern:
     """Build SECTION_HEADER_RE dynamically from the current SECTION_KEYS dict."""
-    names = "|".join(re.escape(k) for k in sorted(SECTION_KEYS, key=len, reverse=True))
+    keys = section_keys or SECTION_KEYS
+    names = "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
     return re.compile(r"^(?:\d+|[А-ЯA-Z])\.\s+(" + names + r")[:.]?$")
 
 
@@ -149,10 +155,11 @@ def reload_patterns(family: str = "default") -> None:
     are merged on top of the global defaults so subsequent parser runs actually
     use the adaptation that was learned for this aircraft type.
     """
-    global SECTION_HEADER_RE, _CID_MAP, _ACTIVE_FAMILY
+    global SECTION_HEADER_RE, SECTION_KEYS, _CID_MAP, _ACTIVE_FAMILY
     _lp.invalidate_cache()
     _ACTIVE_FAMILY = family or "default"
     _CID_MAP = _lp.get_cid_map(_ACTIVE_FAMILY)
+    SECTION_KEYS = dict(DEFAULT_SECTION_KEYS)
     SECTION_KEYS.update(_lp.get_section_aliases(_ACTIVE_FAMILY))
     SECTION_HEADER_RE = _build_section_header_re()
 
@@ -174,15 +181,123 @@ SECTION_NUMBERS = {
 }
 
 
+def _match_work_header(line: str) -> re.Match | None:
+    for pattern in _WORK_HEADER_RES:
+        match = pattern.match(line)
+        if match:
+            return match
+    return None
+
+
+def _work_header_code(match: re.Match) -> str:
+    try:
+        return str(match.group("code"))
+    except IndexError:
+        return str(match.group(1))
+
+
+def _clean_profile_cid_map(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for raw_key, raw_replacement in value.items():
+        key = str(raw_key or "").strip()
+        replacement = str(raw_replacement if raw_replacement is not None else "")
+        if key.isdigit() and 1 <= len(replacement) <= 4:
+            cleaned[key] = replacement
+    return cleaned
+
+
+def _clean_profile_section_aliases(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    valid_targets = set(DEFAULT_SECTION_KEYS.values())
+    cleaned: dict[str, str] = {}
+    for raw_heading, raw_target in value.items():
+        heading = str(raw_heading or "").strip()
+        target = str(raw_target or "").strip()
+        if heading and len(heading) <= 160 and target in valid_targets:
+            cleaned[heading] = target
+    return cleaned
+
+
+def _compile_work_prefix(prefix: str) -> re.Pattern | None:
+    cleaned = normalize_spaces(str(prefix or ""))
+    if not cleaned or len(cleaned) > 48:
+        return None
+    if not re.fullmatch(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё ._-]{0,47}", cleaned):
+        return None
+    return re.compile(
+        r"^" + re.escape(cleaned) + r"\s+(?P<code>" + WORK_CODE_PATTERN + r")$",
+        re.IGNORECASE,
+    )
+
+
+def _clean_profile_work_headers(value: Any) -> list[re.Pattern]:
+    if not isinstance(value, list):
+        return []
+    patterns: list[re.Pattern] = []
+    seen: set[str] = set()
+    for item in value[:20]:
+        prefix = normalize_spaces(str(item or ""))
+        key = prefix.lower()
+        if not prefix or key in seen:
+            continue
+        pattern = _compile_work_prefix(prefix)
+        if pattern is None:
+            continue
+        seen.add(key)
+        patterns.append(pattern)
+    return patterns
+
+
+@contextmanager
+def _temporary_parser_profile(profile: dict[str, Any] | None) -> Iterator[None]:
+    if not profile:
+        yield
+        return
+
+    cid_overrides = _clean_profile_cid_map(profile.get("cid_mappings"))
+    section_aliases = _clean_profile_section_aliases(profile.get("section_aliases"))
+    work_header_res = _clean_profile_work_headers(profile.get("work_header_prefixes"))
+    if not cid_overrides and not section_aliases and not work_header_res:
+        yield
+        return
+
+    global _CID_MAP, SECTION_KEYS, SECTION_HEADER_RE, _WORK_HEADER_RES
+    previous_cid_map = _CID_MAP
+    previous_section_keys = SECTION_KEYS
+    previous_section_header_re = SECTION_HEADER_RE
+    previous_work_header_res = _WORK_HEADER_RES
+
+    try:
+        base_section_keys = dict(DEFAULT_SECTION_KEYS)
+        base_section_keys.update(_lp.get_section_aliases("default"))
+        _CID_MAP = {**_lp.get_cid_map("default"), **cid_overrides}
+        SECTION_KEYS = {**base_section_keys, **section_aliases}
+        SECTION_HEADER_RE = _build_section_header_re(SECTION_KEYS)
+        _WORK_HEADER_RES = [WORK_HEADER_RE, *work_header_res]
+        yield
+    finally:
+        _CID_MAP = previous_cid_map
+        SECTION_KEYS = previous_section_keys
+        SECTION_HEADER_RE = previous_section_header_re
+        _WORK_HEADER_RES = previous_work_header_res
+
+
 class Fim2010Parser:
+    def __init__(self, profile: dict[str, Any] | None = None) -> None:
+        self.profile = profile if isinstance(profile, dict) else None
+
     def parse_file(self, path: str | Path) -> list[WorkItem]:
         with Path(path).open("rb") as handle:
             return self.parse_bytes(handle.read())
 
     def parse_bytes(self, content: bytes) -> list[WorkItem]:
-        with pdfplumber.open(BytesIO(content)) as pdf:
-            blocks = extract_work_blocks(pdf)
-        return [parse_work_block(block) for block in blocks]
+        with _temporary_parser_profile(self.profile):
+            with pdfplumber.open(BytesIO(content)) as pdf:
+                blocks = extract_work_blocks(pdf)
+            return [parse_work_block(block) for block in blocks]
 
 
 def extract_work_blocks(pdf: pdfplumber.pdf.PDF) -> list[dict[str, object]]:
@@ -195,7 +310,7 @@ def extract_work_blocks(pdf: pdfplumber.pdf.PDF) -> list[dict[str, object]]:
         if not lines:
             continue
 
-        work_idx = next((idx for idx, line in enumerate(lines) if WORK_HEADER_RE.match(line)), None)
+        work_idx = next((idx for idx, line in enumerate(lines) if _match_work_header(line)), None)
         if work_idx is not None:
             if current:
                 blocks.append(current)
@@ -239,11 +354,11 @@ def extract_system_name(lines: list[str]) -> str:
 
 def parse_work_block(block: dict[str, object]) -> WorkItem:
     lines = list(block["lines"])
-    header_match = WORK_HEADER_RE.match(lines[0])
+    header_match = _match_work_header(lines[0])
     if not header_match:
         raise ValueError(f"Не найден заголовок работы: {lines[:3]}")
 
-    document_code = header_match.group(1)
+    document_code = _work_header_code(header_match)
     sections: dict[str, list[str]] = {key: [] for key in SECTION_KEYS.values()}
     current_section = ""
     title_lines: list[str] = []
